@@ -23,6 +23,8 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+fix_tightvnc.bat
+*.bat.local
 
 # Uploads
 uploads/
@@ -46,12 +48,18 @@ mlartifacts/
 docs/presentation/
 docs/presentation_prompts/
 docs/hp_*.md
+docs/team/
+docs/tasks/
+docs/reviews/
+TEAM_WORK_DIVISION.md
 frontend/public/architecture_and_flow_visualizer.html
 frontend/public/showcase.html
 
-# Internal prompt and test artifact dumps
+# Internal fix scripts, prompt and test artifact dumps
+fix_schema.sql
+*.sql.local
 PROMPT.md
-api_test_results.json
-API_AUDIT_REPORT.md
+**/api_test_results.json
+**/API_AUDIT_REPORT.md
 
 
