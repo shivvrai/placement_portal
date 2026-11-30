@@ -485,9 +485,9 @@ export default function PublicPortfolio() {
                     )}
                   </div>
 
-                  {proj.technologies && proj.technologies.length > 0 && (
+                  {((proj.technologies && proj.technologies.length > 0) || (proj.tech_stack && proj.tech_stack.length > 0)) && (
                     <div style={{ fontSize: 13, color: '#4f46e5', fontWeight: 600, marginBottom: 8 }}>
-                      {proj.technologies.join(' · ')}
+                      {(proj.technologies?.length ? proj.technologies : proj.tech_stack).join(' · ')}
                     </div>
                   )}
 

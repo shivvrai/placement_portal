@@ -1,12 +1,15 @@
 import { useState, useEffect } from 'react';
-import { analyticsApi, studentApi } from '../../api/endpoints';
+import { useNavigate } from 'react-router-dom';
+import { analyticsApi, intelligenceApi, studentApi } from '../../api/endpoints';
 
 export default function SkillTrends() {
+  const navigate = useNavigate();
   const [fullTrends, setFullTrends] = useState([]);
   const [emerging, setEmerging] = useState([]);
   const [heatmap, setHeatmap] = useState({});
   const [mySkills, setMySkills] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [addingSkill, setAddingSkill] = useState(null);
 
   useEffect(() => {
     async function fetchTrends() {
@@ -54,8 +57,40 @@ export default function SkillTrends() {
   ];
   const displayEmerging = emerging.length ? emerging : mockEmerging;
 
-  const depts = ['CS', 'IT', 'ECE', 'ME'];
-  const skillsForHeatmap = ['Python', 'Java', 'C++', 'React', 'AWS', 'SQL'];
+  const depts = Array.isArray(heatmap?.departments) ? heatmap.departments : ['CS', 'IT', 'ECE', 'ME'];
+  const skillsForHeatmap = Array.isArray(heatmap?.skills) && heatmap.skills.length > 0
+    ? heatmap.skills
+    : ['Python', 'Java', 'C++', 'React', 'AWS', 'SQL'];
+
+  const getHeatmapValue = (dept, skill) => {
+    if (Array.isArray(heatmap?.departments) && Array.isArray(heatmap?.skills) && Array.isArray(heatmap?.matrix)) {
+      const rIdx = heatmap.departments.indexOf(dept);
+      const cIdx = heatmap.skills.indexOf(skill);
+      if (rIdx >= 0 && cIdx >= 0 && heatmap.matrix[rIdx]?.[cIdx] !== undefined) {
+        return Number(heatmap.matrix[rIdx][cIdx]) || 0;
+      }
+      return 0;
+    }
+    return Number(heatmap?.[dept]?.[skill] ?? 0);
+  };
+
+  const handleAddSkillToRoadmap = async (skillName) => {
+    try {
+      setAddingSkill(skillName);
+      await intelligenceApi.injectRemedialTask({
+        title: `Learn Trending Skill: ${skillName}`,
+        description: `Market demand analysis flagged ${skillName} as a key missing skill in active placement drives.`,
+        assessment_topic: skillName,
+        hours_estimated: 6,
+      });
+      navigate('/student/roadmap');
+    } catch (err) {
+      console.error('Failed to add skill to roadmap:', err);
+      navigate('/student/roadmap');
+    } finally {
+      setAddingSkill(null);
+    }
+  };
 
   const getHeatmapColor = (val) => {
     if (!val) return 'transparent';
@@ -77,29 +112,33 @@ export default function SkillTrends() {
         <div>
           <h2 style={{ fontSize: 'var(--font-size-xl)', marginBottom: 'var(--space-4)' }}>🔥 Trending Now</h2>
           <div style={{ display: 'flex', gap: 'var(--space-4)', overflowX: 'auto', paddingBottom: 'var(--space-2)' }}>
-            {displayTrends.map(t => (
+            {displayTrends.map(t => {
+              const growthPct = t.growth_rate != null ? Math.round(t.growth_rate * 100) : (t.growth ?? 0);
+              const driveCount = t.demand_count ?? t.count ?? 0;
+              return (
               <div key={t.skill} className="card" style={{ minWidth: 200, flexShrink: 0 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontWeight: 700, fontSize: 'var(--font-size-lg)' }}>{t.skill}</span>
                   <span style={{ 
                     fontSize: 'var(--font-size-xs)', fontWeight: 600,
-                    color: t.growth > 0 ? '#22c55e' : '#ef4444',
-                    background: t.growth > 0 ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
+                    color: growthPct >= 0 ? '#22c55e' : '#ef4444',
+                    background: growthPct >= 0 ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
                     padding: '2px 8px', borderRadius: 999
                   }}>
-                    {t.growth > 0 ? '↑' : '↓'} {Math.abs(t.growth)}%
+                    {growthPct >= 0 ? '↑' : '↓'} {Math.abs(growthPct)}%
                   </span>
                 </div>
                 <div style={{ marginTop: 'var(--space-3)' }}>
                   <div style={{ height: 6, background: 'var(--bg-secondary)', borderRadius: 3, overflow: 'hidden' }}>
-                    <div style={{ width: `${Math.min(100, t.count * 2)}%`, height: '100%', background: 'var(--accent-primary)', borderRadius: 3 }} />
+                    <div style={{ width: `${Math.min(100, driveCount * 2)}%`, height: '100%', background: 'var(--accent-primary)', borderRadius: 3 }} />
                   </div>
                   <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 4 }}>
-                    {t.count} drives require this
+                    {driveCount} drives require this
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -109,9 +148,9 @@ export default function SkillTrends() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 'var(--space-4)' }}>
             {displayEmerging.map(e => (
               <div key={e.skill} className="card" style={{ borderLeft: '4px solid #a855f7' }}>
-                <div style={{ fontWeight: 700, marginBottom: 'var(--space-2)' }}>{e.skill}</div>
+                <div style={{ fontWeight: 700, marginBottom: 'var(--space-2)' }}>{e.skill_name || e.skill}</div>
                 <div style={{ fontStyle: 'italic', fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)' }}>
-                  "💡 Insight: {e.insight}"
+                  "💡 Insight: {e.narrative || e.forecast_narrative || e.insight || 'High growth skill across upcoming drives.'}"
                 </div>
               </div>
             ))}
@@ -134,7 +173,7 @@ export default function SkillTrends() {
                   <tr key={d} style={{ borderBottom: '1px solid var(--bg-tertiary)' }}>
                     <td style={{ padding: 'var(--space-3)', fontWeight: 600, textAlign: 'left' }}>{d}</td>
                     {skillsForHeatmap.map(s => {
-                      const val = heatmap[d]?.[s] ?? Math.floor(Math.random() * 20);
+                      const val = getHeatmapValue(d, s);
                       return (
                         <td key={s} style={{ padding: 'var(--space-1)' }}>
                           <div style={{ 
@@ -171,8 +210,14 @@ export default function SkillTrends() {
                 borderRadius: 999, border: '1px solid var(--border-color)' 
               }}>
                 <span style={{ fontWeight: 600, fontSize: 'var(--font-size-sm)' }}>{s}</span>
-                <button className="btn btn-secondary" style={{ padding: '2px 8px', fontSize: '10px', height: 'auto' }}>
-                  Add to Roadmap +
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '2px 8px', fontSize: '10px', height: 'auto' }}
+                  disabled={addingSkill === s}
+                  onClick={() => handleAddSkillToRoadmap(s)}
+                >
+                  {addingSkill === s ? 'Adding...' : 'Add to Roadmap +'}
                 </button>
               </div>
             ))}

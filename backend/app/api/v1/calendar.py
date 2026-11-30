@@ -117,9 +117,19 @@ async def reschedule_drive(
     new_deadline_str = body.get("registration_deadline")
 
     if new_date_str:
-        drive.drive_date = date.fromisoformat(new_date_str)
+        try:
+            drive.drive_date = date.fromisoformat(str(new_date_str))
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid drive_date format; expected YYYY-MM-DD")
     if new_deadline_str:
-        drive.registration_deadline = datetime.fromisoformat(new_deadline_str)
+        try:
+            parsed_dl = datetime.fromisoformat(str(new_deadline_str).replace("Z", "+00:00"))
+            if parsed_dl.tzinfo is not None:
+                from datetime import timezone as _tz
+                parsed_dl = parsed_dl.astimezone(_tz.utc).replace(tzinfo=None)
+            drive.registration_deadline = parsed_dl
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid registration_deadline ISO datetime format")
 
     await db.flush()
 

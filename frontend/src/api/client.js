@@ -56,8 +56,10 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+    const reqUrl = originalRequest?.url || '';
+    const isAuthEndpoint = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/refresh');
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthEndpoint) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
@@ -72,9 +74,10 @@ api.interceptors.response.use(
 
       try {
         const refreshToken = localStorage.getItem('refresh_token');
-        if (!refreshToken) throw new Error('No refresh token');
+        if (!refreshToken || refreshToken === 'mock_refresh') throw new Error('No refresh token');
 
-        const res = await api.post('/auth/refresh', { refresh_token: refreshToken });
+        // Call axios directly so a 401 on /auth/refresh never deadlocks behind failedQueue
+        const res = await axios.post(`${BASE_URL}/auth/refresh`, { refresh_token: refreshToken });
         const newToken = res.data.access_token;
         localStorage.setItem('access_token', newToken);
         localStorage.setItem('refresh_token', res.data.refresh_token);
@@ -86,6 +89,7 @@ api.interceptors.response.use(
         processQueue(refreshError, null);
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
+        localStorage.removeItem('mock_role');
         window.location.href = '/login';
         return Promise.reject(refreshError);
       } finally {

@@ -25,7 +25,8 @@ const ADMIN_NAV = [
     label: 'Platform Views',
     items: [
       { path: '/tpo/dashboard', icon: '🏢', label: 'TPO Portal' },
-      { path: '/student/dashboard', icon: '🎓', label: 'Student Portal' },
+      { path: '/faculty/dashboard', icon: '🎓', label: 'Faculty Portal' },
+      { path: '/recruiter/dashboard', icon: '💼', label: 'Recruiter Portal' },
     ],
   },
 ];

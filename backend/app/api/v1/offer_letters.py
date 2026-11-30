@@ -70,7 +70,7 @@ async def download_offer_letter(
     if not app:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    if current_user.role == "student" and app.student_id != current_user.id:
+    if app.student_id != current_user.id and current_user.role not in ("tpo", "admin"):
         raise HTTPException(status_code=403, detail="Not authorized to download this offer letter")
 
     if not app.offer_letter_url:
@@ -205,7 +205,10 @@ async def confirm_joining(
     joining_date_str = body.get("joining_date")
     if not joining_date_str:
         raise HTTPException(status_code=400, detail="joining_date is required")
-    joining_date = date.fromisoformat(joining_date_str)
+    try:
+        joining_date = date.fromisoformat(joining_date_str)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid joining_date format; expected YYYY-MM-DD")
     await offer_service.confirm_joining(application_id, current_user.id, joining_date, db)
     return {"message": "Joining date confirmed", "joining_date": joining_date_str}
 

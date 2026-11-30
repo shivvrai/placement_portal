@@ -192,7 +192,7 @@ async def create_or_get_skill(db: AsyncSession, name: str) -> Skill:
         name=name.strip().title(),
         normalized_name=normalised,
         category="other",
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
     db.add(new_skill)
     await db.flush()

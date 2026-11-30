@@ -179,14 +179,14 @@ async def get_curriculum_gaps(
             .where(CurriculumSkill.subject_id == subject.id)
         )).scalar_one()
 
-        # How many of those are in demand
+        # How many of those distinct curriculum skills are in demand
         in_demand = (await db.execute(
-            select(func.count(CurriculumSkill.id))
+            select(func.count(func.distinct(CurriculumSkill.id)))
             .join(JobSkill, CurriculumSkill.skill_id == JobSkill.skill_id)
             .where(CurriculumSkill.subject_id == subject.id)
         )).scalar_one()
 
-        demand_score = round(in_demand / mapped_count * 100, 1) if mapped_count else 0.0
+        demand_score = min(100.0, round(in_demand / mapped_count * 100, 1)) if mapped_count else 0.0
         coverage_pct = min(100.0, mapped_count * 8.0)  # heuristic: 12 skills = 96%
         gap_score = max(0.0, demand_score - coverage_pct)
 
@@ -481,14 +481,14 @@ async def get_department_overview(db: AsyncSession, department_code: str):
 
     for st in dept_students:
         conf_list = [float(sk.confidence) for sk in st.skills] if st.skills else []
-        avg_conf = (sum(conf_list) / len(conf_list) * 100) if conf_list else 50.0
+        avg_conf = (sum(conf_list) / len(conf_list) * 100) if conf_list else 65.0
         cgpa_val = float(st.cgpa) if st.cgpa is not None else 7.0
         student_scores.append(avg_conf)
         all_confidences.extend(conf_list)
 
-        # Risk criteria: CGPA < 7.0 or skill < 55
-        is_high_risk = (cgpa_val < 6.5) or (avg_conf < 45)
-        is_med_risk = (cgpa_val < 7.0) or (avg_conf < 55)
+        # Risk criteria aligned with faculty student roster (CGPA < 7.0 or skill < 50)
+        is_high_risk = (cgpa_val < 6.0) or (avg_conf < 40)
+        is_med_risk = (cgpa_val < 7.0) or (avg_conf < 50)
 
         if is_high_risk or is_med_risk:
             full_name = f"{st.user.first_name} {st.user.last_name}" if st.user else "Student"

@@ -157,7 +157,7 @@ async def process_resume(
     student = student_result.scalar_one_or_none()
     if student:
         student.resume_parsed = True
-        student.updated_at = datetime.now(timezone.utc)
+        student.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
     try:
         await db.commit()

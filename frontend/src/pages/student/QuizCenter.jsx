@@ -29,6 +29,8 @@ export default function QuizCenter() {
   const [remediation, setRemediation] = useState(null);
 
   const timerRef = useRef(null);
+  const answersRef = useRef({});
+  useEffect(() => { answersRef.current = answers; }, [answers]);
 
   useEffect(() => {
     loadData();
@@ -68,13 +70,18 @@ export default function QuizCenter() {
 
   // Timer countdown
   useEffect(() => {
-    if (quizActive && !quizResult) {
+    if (quizActive && !quizResult && quizSession) {
       timerRef.current = setInterval(() => {
         setTimer(t => {
           if (t <= 1) {
-            // Auto-advance on timeout
-            handleNextQuestion();
-            return 30;
+            const questions = quizSession?.questions || [];
+            if (currentQ < questions.length - 1) {
+              setCurrentQ(prev => prev + 1);
+              return 30;
+            }
+            clearInterval(timerRef.current);
+            handleSubmitQuiz();
+            return 0;
           }
           return t - 1;
         });
@@ -82,10 +89,14 @@ export default function QuizCenter() {
       return () => clearInterval(timerRef.current);
     }
     return () => clearInterval(timerRef.current);
-  }, [quizActive, quizResult, currentQ]);
+  }, [quizActive, quizResult, currentQ, quizSession]);
 
   const handleAnswer = (questionId, option) => {
-    setAnswers(prev => ({ ...prev, [questionId]: option }));
+    setAnswers(prev => {
+      const next = { ...prev, [questionId]: option };
+      answersRef.current = next;
+      return next;
+    });
   };
 
   const handleNextQuestion = () => {
@@ -97,10 +108,11 @@ export default function QuizCenter() {
   };
 
   const handleSubmitQuiz = async () => {
+    if (quizSubmitting || !quizSession) return;
     setQuizSubmitting(true);
     clearInterval(timerRef.current);
     try {
-      const answerList = Object.entries(answers).map(([qId, opt]) => ({
+      const answerList = Object.entries(answersRef.current).map(([qId, opt]) => ({
         question_id: qId, selected_option: opt,
       }));
       const res = await assessmentsApi.submit(quizSession.id, answerList);

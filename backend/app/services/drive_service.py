@@ -284,11 +284,15 @@ async def update_application_stage(
             stage_notes.append(f"Notes: {update.feedback}")
         combined_feedback = " | ".join(stage_notes) if stage_notes else update.feedback
 
+        scheduled_naive = update.scheduled_at
+        if scheduled_naive is not None and scheduled_naive.tzinfo is not None:
+            scheduled_naive = scheduled_naive.astimezone(timezone.utc).replace(tzinfo=None)
+
         if existing_stage:
             if update.stage_status:
                 existing_stage.status = update.stage_status
-            if update.scheduled_at:
-                existing_stage.scheduled_at = update.scheduled_at
+            if scheduled_naive:
+                existing_stage.scheduled_at = scheduled_naive
             if combined_feedback:
                 existing_stage.feedback = combined_feedback
             if update.stage_status in ("passed", "failed", "completed"):
@@ -301,7 +305,7 @@ async def update_application_stage(
                 stage_name=stage_name,
                 stage_order=new_order,
                 status=update.stage_status or "scheduled",
-                scheduled_at=update.scheduled_at,
+                scheduled_at=scheduled_naive,
                 feedback=combined_feedback,
                 completed_at=datetime.now(timezone.utc).replace(tzinfo=None) if update.stage_status in ("passed", "failed", "completed") else None,
             )
@@ -367,6 +371,11 @@ async def record_offer(
     app = result.scalar_one_or_none()
     if not app:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found for this drive")
+    if app.status in ("rejected", "withdrawn"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot record offer for application with status '{app.status}'",
+        )
 
     app.status = "selected"
     app.offer_ctc_lpa = offer.offer_ctc_lpa

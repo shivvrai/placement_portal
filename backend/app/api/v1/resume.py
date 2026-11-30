@@ -6,6 +6,7 @@ GET  /api/v1/resume/status   — check parse status
 POST /api/v1/resume/reparse  — trigger re-parse of an existing resume
 """
 
+import asyncio
 import os
 import uuid
 import shutil
@@ -154,7 +155,7 @@ async def upload_resume(
     # Extract preview skills for interactive human review
     extracted_skills = []
     try:
-        raw_text = parse_resume(content, file.filename or f"resume{ext}")
+        raw_text = await asyncio.to_thread(parse_resume, content, file.filename or f"resume{ext}")
         if raw_text and raw_text.strip():
             extraction_result = extract_skills_from_sections(raw_text)
             raw_skills = extraction_result.get("combined", [])
@@ -287,15 +288,25 @@ async def compute_ats_score(
     drive_id = payload.drive_id if payload else None
     target_skills: list[str] = []
 
-    # If drive_id is provided, fetch drive details
+    # If drive_id is provided, fetch drive details and associated job skills
     if drive_id:
         res = await db.execute(select(PlacementDrive).where(PlacementDrive.id == drive_id))
         drive = res.scalar_one_or_none()
         if drive:
             if not job_description and drive.description:
                 job_description = drive.description
-            if drive.required_skills:
-                target_skills = list(drive.required_skills)
+            from app.models.industry import Job, JobSkill
+            job_res = await db.execute(
+                select(Job)
+                .where(Job.company_id == drive.company_id, Job.is_active == True)
+                .options(selectinload(Job.job_skills).selectinload(JobSkill.skill))
+            )
+            seen_skills: set[str] = set()
+            for job in job_res.scalars().all():
+                for js in (job.job_skills or []):
+                    if js.skill and js.skill.name and js.skill.name.lower() not in seen_skills:
+                        seen_skills.add(js.skill.name.lower())
+                        target_skills.append(js.skill.name)
 
     # If resume_text not provided, try to load uploaded resume
     if not resume_text:
@@ -305,7 +316,8 @@ async def compute_ats_score(
             p = Path(student.resume_url)
             if p.exists():
                 try:
-                    resume_text = extract_text(p.read_bytes(), p.name)
+                    raw_bytes = await asyncio.to_thread(p.read_bytes)
+                    resume_text = await asyncio.to_thread(extract_text, raw_bytes, p.name)
                 except Exception:
                     pass
 
@@ -343,7 +355,8 @@ async def compute_ats_score(
             detail="No resume text provided and no uploaded resume found. Please provide resume_text or upload a resume first.",
         )
 
-    analysis = analyze_ats_score(
+    analysis = await asyncio.to_thread(
+        analyze_ats_score,
         resume_text=resume_text,
         target_job_description=job_description,
         target_skills=target_skills,

@@ -19,7 +19,15 @@ export function AuthProvider({ children }) {
       return;
     }
 
+    const mocksAllowed = import.meta.env.VITE_USE_MOCKS === 'true' || import.meta.env.DEV;
     if (token === 'mock_token') {
+      if (!mocksAllowed) {
+        localStorage.removeItem('access_token');
+        localStorage.removeItem('refresh_token');
+        localStorage.removeItem('mock_role');
+        setLoading(false);
+        return;
+      }
       const savedRole = localStorage.getItem('mock_role') || 'student';
       setUser({
         id: "mock_id",
@@ -44,8 +52,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   const login = useCallback(async (email, password, { forceMock = false } = {}) => {
-    if (forceMock || import.meta.env.VITE_USE_MOCKS === 'true') {
-      const role = email.includes("admin") ? "admin" : email.includes("student") ? "student" : "tpo";
+    const mocksAllowed = import.meta.env.VITE_USE_MOCKS === 'true' || import.meta.env.DEV;
+    if (import.meta.env.VITE_USE_MOCKS === 'true' || (forceMock && mocksAllowed)) {
+      const role = email.includes("admin") ? "admin" : email.includes("student") ? "student" : email.includes("faculty") ? "faculty" : email.includes("recruiter") ? "recruiter" : "tpo";
       const mockUser = {
         id: "mock_id",
         email: email,

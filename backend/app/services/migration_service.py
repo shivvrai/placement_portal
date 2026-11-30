@@ -28,9 +28,9 @@ from app.models.skill import Skill, StudentSkill
 
 COLUMN_ALIASES = {
     "roll_number": ["roll_number", "roll_no", "rollno", "roll", "reg_no", "regno", "registration_no", "registration_number", "urn", "student_id", "id_number", "enrollment_no"],
-    "name": ["name", "student_name", "full_name", "candidate_name"],
     "first_name": ["first_name", "firstname", "first"],
     "last_name": ["last_name", "lastname", "last", "surname"],
+    "name": ["name", "student_name", "full_name", "candidate_name"],
     "email": ["email", "student_email", "mail_id", "email_id", "email_address"],
     "phone": ["phone", "mobile", "contact", "phone_number", "mobile_number", "cell"],
     "department": ["department", "dept", "branch", "stream", "course", "program", "discipline"],
@@ -42,11 +42,14 @@ COLUMN_ALIASES = {
 
 
 def _match_column(col_name: str) -> Optional[str]:
-    """Matches a messy column header from Excel/CSV to a canonical key."""
+    """Matches a messy column header from Excel/CSV to a canonical key (exact match prioritized)."""
     norm = re.sub(r'[^a-zA-Z0-9_]', '_', str(col_name).strip().lower())
     norm = re.sub(r'_+', '_', norm).strip('_')
     for canonical, aliases in COLUMN_ALIASES.items():
-        if norm in aliases or any(alias in norm for alias in aliases):
+        if norm in aliases:
+            return canonical
+    for canonical, aliases in COLUMN_ALIASES.items():
+        if any(alias in norm for alias in aliases):
             return canonical
     return None
 
@@ -377,21 +380,27 @@ async def execute_student_migration(
                         if phone:
                             existing_user.phone = phone
 
-                    # Link new skills if present
+                    # Link new skills if present (deduplicated case-insensitively)
                     if skills_str:
                         skill_tokens = [s.strip() for s in str(skills_str).split(",") if s.strip()]
+                        seen_skill_ids = set()
                         for token in skill_tokens[:10]:
-                            sk_res = await db.execute(select(Skill).where(func.lower(Skill.name) == token.lower()))
+                            norm_tok = re.sub(r"\s+", " ", token.lower())
+                            sk_res = await db.execute(select(Skill).where(Skill.normalized_name == norm_tok))
                             sk = sk_res.scalars().first()
                             if not sk:
-                                sk = Skill(name=token, normalized_name=token.strip().lower(), category="tool")
+                                sk = Skill(name=token, normalized_name=norm_tok, category="tool")
                                 db.add(sk)
                                 await db.flush()
+                            if sk.id in seen_skill_ids:
+                                continue
+                            seen_skill_ids.add(sk.id)
 
                             chk_res = await db.execute(
                                 select(StudentSkill).where(
                                     StudentSkill.student_id == existing_st.id,
-                                    StudentSkill.skill_id == sk.id
+                                    StudentSkill.skill_id == sk.id,
+                                    StudentSkill.source == "manual",
                                 )
                             )
                             if not chk_res.scalars().first():
@@ -449,16 +458,21 @@ async def execute_student_migration(
         )
         db.add(student)
 
-        # If skills specified, link skills
+        # If skills specified, link skills (deduplicated case-insensitively)
         if skills_str:
             skill_tokens = [s.strip() for s in str(skills_str).split(",") if s.strip()]
+            seen_skill_ids = set()
             for token in skill_tokens[:10]:
-                sk_res = await db.execute(select(Skill).where(func.lower(Skill.name) == token.lower()))
+                norm_tok = re.sub(r"\s+", " ", token.lower())
+                sk_res = await db.execute(select(Skill).where(Skill.normalized_name == norm_tok))
                 sk = sk_res.scalars().first()
                 if not sk:
-                    sk = Skill(name=token, normalized_name=token.strip().lower(), category="tool")
+                    sk = Skill(name=token, normalized_name=norm_tok, category="tool")
                     db.add(sk)
                     await db.flush()
+                if sk.id in seen_skill_ids:
+                    continue
+                seen_skill_ids.add(sk.id)
                 st_sk = StudentSkill(
                     student_id=student.id,
                     skill_id=sk.id,

@@ -6,6 +6,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import { prepApi } from '../../api/endpoints';
 
 const CATEGORIES = [
   { key: 'all', label: 'All', icon: '📚' },
@@ -24,42 +25,70 @@ const DIFFICULTIES = [
   { key: 'advanced', label: '🔴 Advanced' },
 ];
 
-const MOCK_RESOURCES = [
-  { id: '1', title: 'Dynamic Programming Complete Guide', description: 'Master DP from basics to advanced patterns — Fibonacci, Knapsack, LCS, Matrix Chain.', category: 'coding', resource_type: 'article', difficulty: 'advanced', tags: ['DP', 'Competitive'], estimated_minutes: 120, upvotes: 245, view_count: 1200, author_name: 'TPO Cell' },
-  { id: '2', title: 'Aptitude Mastery: Quant & Logical', description: 'Comprehensive practice sets for TCS, Infosys, and Wipro aptitude rounds.', category: 'aptitude', resource_type: 'problem_set', difficulty: 'intermediate', tags: ['Quant', 'Logical'], estimated_minutes: 90, upvotes: 189, view_count: 980, author_name: 'Placement Team' },
-  { id: '3', title: 'System Design Interview Cheatsheet', description: 'Quick reference for load balancers, caching, databases, and microservices architecture.', category: 'system_design', resource_type: 'cheatsheet', difficulty: 'advanced', tags: ['Architecture', 'Scalability'], estimated_minutes: 45, upvotes: 312, view_count: 1500, author_name: 'Alumni Network' },
-  { id: '4', title: 'STAR Method for Behavioral Interviews', description: 'Learn the Situation-Task-Action-Result framework with real examples.', category: 'behavioral', resource_type: 'article', difficulty: 'beginner', tags: ['STAR', 'Soft Skills'], estimated_minutes: 20, upvotes: 156, view_count: 750, author_name: 'Career Counselor' },
-  { id: '5', title: 'Resume Templates for Freshers', description: 'ATS-friendly resume templates optimized for campus placement.', category: 'resume', resource_type: 'template', difficulty: 'beginner', tags: ['ATS', 'Freshers'], estimated_minutes: 30, upvotes: 203, view_count: 890, author_name: 'TPO Cell' },
-  { id: '6', title: 'Top 50 HR Interview Questions', description: 'Most frequently asked HR questions with model answers and tips.', category: 'hr', resource_type: 'article', difficulty: 'intermediate', tags: ['HR', 'Interview'], estimated_minutes: 40, upvotes: 178, view_count: 670, author_name: 'Placement Team' },
-];
-
 const TYPE_ICONS = { article: '📝', video: '🎬', problem_set: '🧩', mock_test: '📋', cheatsheet: '📌', roadmap: '🗺️', template: '📎' };
 
 export default function PrepHub() {
-  const [resources, setResources] = useState(MOCK_RESOURCES);
+  const [resources, setResources] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [category, setCategory] = useState('all');
   const [difficulty, setDifficulty] = useState('all');
   const [search, setSearch] = useState('');
   const [progress, setProgress] = useState({});
 
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        setLoading(true);
+        const [resList, progRes] = await Promise.allSettled([
+          prepApi.listResources({ per_page: 50 }),
+          prepApi.getMyProgress(),
+        ]);
+        if (!active) return;
+        if (resList.status === 'fulfilled') {
+          setResources(resList.value?.data?.data || []);
+        }
+        if (progRes.status === 'fulfilled' && Array.isArray(progRes.value?.data)) {
+          const map = {};
+          progRes.value.data.forEach(p => { map[p.resource_id] = p.status; });
+          setProgress(map);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, []);
+
   const filtered = resources.filter(r => {
+    const tags = Array.isArray(r.tags) ? r.tags : [];
     if (category !== 'all' && r.category !== category) return false;
     if (difficulty !== 'all' && r.difficulty !== difficulty) return false;
     if (search && !r.title.toLowerCase().includes(search.toLowerCase()) &&
-        !r.tags.some(t => t.toLowerCase().includes(search.toLowerCase()))) return false;
+        !tags.some(t => t.toLowerCase().includes(search.toLowerCase()))) return false;
     return true;
   });
 
-  const handleUpvote = (id) => {
-    setResources(prev => prev.map(r => r.id === id ? { ...r, upvotes: r.upvotes + 1 } : r));
+  const handleUpvote = async (id) => {
+    setResources(prev => prev.map(r => r.id === id ? { ...r, upvotes: (r.upvotes || 0) + 1 } : r));
+    try {
+      await prepApi.upvoteResource(id);
+    } catch (err) {
+      console.error('Upvote failed:', err);
+    }
   };
 
-  const handleProgressToggle = (id) => {
-    setProgress(prev => {
-      const current = prev[id] || 'not_started';
-      const next = current === 'not_started' ? 'in_progress' : current === 'in_progress' ? 'completed' : 'not_started';
-      return { ...prev, [id]: next };
-    });
+  const handleProgressToggle = async (id) => {
+    const current = progress[id] || 'not_started';
+    const next = current === 'not_started' ? 'in_progress' : current === 'in_progress' ? 'completed' : 'not_started';
+    const pct = next === 'completed' ? 100 : next === 'in_progress' ? 50 : 0;
+    setProgress(prev => ({ ...prev, [id]: next }));
+    try {
+      await prepApi.updateProgress(id, { status: next, progress_pct: pct });
+    } catch (err) {
+      console.error('Failed to persist prep progress:', err);
+    }
   };
 
   const progressColors = { not_started: 'var(--text-muted)', in_progress: '#f59e0b', completed: '#22c55e' };
@@ -141,7 +170,7 @@ export default function PrepHub() {
               <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', lineHeight: 1.4, marginBottom: '0.75rem', flex: 1 }}>{r.description}</p>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginBottom: '0.75rem' }}>
-                {r.tags.map(tag => (
+                {(r.tags || []).map(tag => (
                   <span key={tag} style={{ background: 'rgba(99,102,241,0.1)', color: '#6366f1', padding: '0.1rem 0.4rem', borderRadius: '4px', fontSize: '0.7rem' }}>{tag}</span>
                 ))}
               </div>

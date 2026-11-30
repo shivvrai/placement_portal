@@ -48,6 +48,9 @@ async def get_skill_gap_for_student(
     db: AsyncSession = Depends(get_db),
 ):
     await student_service.get_student_by_user_id(db, student_id)
+    if current_user.id != student_id and current_user.role not in ("tpo", "admin", "faculty", "hod"):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="Not authorized to view another student's skill gap")
     return await matching_service.compute_skill_gap(db, student_id, target_role)
 
 
@@ -98,6 +101,9 @@ async def get_student_job_matches_jobs(
     db: AsyncSession = Depends(get_db),
 ):
     student = await student_service.get_student_full(db, student_id)
+    if current_user.id != student_id and current_user.role not in ("tpo", "admin", "faculty", "hod"):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="Not authorized to view another student's job matches")
     matches = await matching_service.compute_job_matches(
         db=db,
         student_id=student_id,
@@ -133,7 +139,6 @@ class WhatIfRequest(BaseModel):
     drive_id: uuid.UUID
 
 @router.get("/matching/drives/{drive_id}")
-@router.get("/drives/{drive_id}", include_in_schema=False)
 async def get_drive_match(
     drive_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
@@ -319,12 +324,14 @@ async def get_rank_cohort(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    readiness = await benchmarking_service.get_readiness_score(db, current_user.id)
+    inst = await benchmarking_service.get_institutional_benchmark(db, current_user.id)
     return {
-        "student_avg_score": 75.0,
-        "dept_median": 65.0,
-        "percentile": 80,
-        "rank": 10,
-        "total_in_dept": 150
+        "student_avg_score": readiness.get("total_score", 0.0),
+        "dept_median": inst.get("dimensions", {}).get("cgpa", {}).get("median", 0.0),
+        "percentile": inst.get("overall_percentile", 0.0),
+        "rank": inst.get("department_rank", 1),
+        "total_in_dept": inst.get("total_students", 1),
     }
 
 @router.post("/matching/what-if")

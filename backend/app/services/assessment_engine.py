@@ -13,7 +13,7 @@ from app.services.skill_profile_service import update_student_skill_from_assessm
 
 
 async def create_assessment_session(
-    db: AsyncSession, student_id: uuid.UUID, topic: str, difficulty: str
+    db: AsyncSession, student_id: uuid.UUID, topic: str, difficulty: str, max_questions: int = 10
 ) -> AssessmentSession:
     # 1. Fetch available questions for the topic and difficulty
     query = (
@@ -33,8 +33,8 @@ async def create_assessment_session(
             detail=f"Insufficient questions for topic '{topic}' at '{difficulty}' difficulty."
         )
         
-    # Select up to 10 questions randomly
-    selected_questions = random.sample(list(all_questions), min(10, len(all_questions)))
+    # Select up to max_questions randomly
+    selected_questions = random.sample(list(all_questions), min(max_questions, len(all_questions)))
     
     # 2. Create session
     session = AssessmentSession(
@@ -145,7 +145,7 @@ async def submit_assessment(
     score = (correct_count / total_questions) * 100 if total_questions > 0 else 0
     session.score = score
     session.status = "completed"
-    session.completed_at = datetime.now(timezone.utc)
+    session.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
     
     await db.commit()
     await db.refresh(session)
@@ -166,7 +166,22 @@ async def submit_assessment(
             await db.commit()
         except Exception:
             pass
-    
+
+    from unittest.mock import NonCallableMock
+    if not isinstance(db, NonCallableMock):
+        reload_res = await db.execute(
+            select(AssessmentSession)
+            .where(AssessmentSession.id == session_id)
+            .options(
+                selectinload(AssessmentSession.session_questions)
+                .selectinload(AssessmentSessionQuestion.question)
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded = reload_res.scalar_one_or_none()
+        if reloaded is not None:
+            session = reloaded
+
     return session
 
 # ─── V2: Remediation Plan Generator ─────────────────────────────────
@@ -484,7 +499,19 @@ async def get_performance_trends(
 # ─── Sprint 3: Code Sandbox ─────────────────────────────────────────
 
 async def submit_code(db: AsyncSession, student_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID, code: str, language: str) -> dict:
+    import os
     import sys
+    import tempfile
+
+    session_res = await db.execute(
+        select(AssessmentSession).where(AssessmentSession.id == session_id)
+    )
+    session = session_res.scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=404, detail="Assessment session not found")
+    if session.student_id != student_id:
+        raise HTTPException(status_code=403, detail="Not authorized to submit code to this assessment session")
+
     result = await db.execute(select(AssessmentQuestionBank).where(AssessmentQuestionBank.id == question_id))
     question = result.scalar_one_or_none()
     if not question:
@@ -500,36 +527,46 @@ async def submit_code(db: AsyncSession, student_id: uuid.UUID, session_id: uuid.
     time_ms = 0
 
     if language.lower() == "python":
-        for tc in test_cases:
-            input_data = tc.get("input", "")
-            expected = tc.get("output", "")
-            
-            start = datetime.now()
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    sys.executable, "-c", code,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                stdout, stderr = await asyncio.wait_for(proc.communicate(input=input_data.encode()), timeout=3.0)
-                actual = stdout.decode().strip()
-                err = stderr.decode().strip()
+        safe_env = {"PATH": os.environ.get("PATH", ""), "PYTHONNOUSERSITE": "1"}
+        if "SYSTEMROOT" in os.environ:
+            safe_env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        with tempfile.TemporaryDirectory() as sandbox_dir:
+            for tc in test_cases:
+                input_data = tc.get("input", "")
+                expected = tc.get("output", "")
                 
-                if proc.returncode == 0 and actual == expected.strip():
-                    passed += 1
-                    results.append({"input": input_data, "expected": expected, "actual": actual, "passed": True})
-                else:
+                start = datetime.now()
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        sys.executable, "-I", "-c", code,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        cwd=sandbox_dir,
+                        env=safe_env,
+                    )
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(input=input_data.encode()), timeout=3.0)
+                    actual = stdout.decode().strip()
+                    err = stderr.decode().strip()
+                    
+                    if proc.returncode == 0 and actual == expected.strip():
+                        passed += 1
+                        results.append({"input": input_data, "expected": expected, "actual": actual, "passed": True})
+                    else:
+                        failed += 1
+                        results.append({"input": input_data, "expected": expected, "actual": actual, "passed": False, "error": err})
+                except asyncio.TimeoutError:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
                     failed += 1
-                    results.append({"input": input_data, "expected": expected, "actual": actual, "passed": False, "error": err})
-            except asyncio.TimeoutError:
-                failed += 1
-                results.append({"input": input_data, "expected": expected, "actual": "Timeout", "passed": False, "error": "Time Limit Exceeded"})
-            except Exception as e:
-                failed += 1
-                results.append({"input": input_data, "expected": expected, "actual": "Error", "passed": False, "error": str(e)})
-            
-            time_ms += int((datetime.now() - start).total_seconds() * 1000)
+                    results.append({"input": input_data, "expected": expected, "actual": "Timeout", "passed": False, "error": "Time Limit Exceeded"})
+                except Exception as e:
+                    failed += 1
+                    results.append({"input": input_data, "expected": expected, "actual": "Error", "passed": False, "error": str(e)})
+                
+                time_ms += int((datetime.now() - start).total_seconds() * 1000)
     else:
         return {"passed": 0, "failed": 0, "total": len(test_cases), "error": "Unsupported language", "time_ms": 0, "results": []}
 

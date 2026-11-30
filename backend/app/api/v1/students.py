@@ -394,11 +394,14 @@ async def list_students(
     if not isinstance(status, str):
         status = None
 
-    students, total = await student_service.list_students(
+    need_status_filter = bool(status and status != "All")
+    fetch_page = 1 if need_status_filter else page
+    fetch_per_page = 10000 if need_status_filter else per_page
 
+    students, total = await student_service.list_students(
         db, department_code=department_code,
         min_cgpa=min_cgpa, semester=semester,
-        page=page, per_page=per_page,
+        page=fetch_page, per_page=fetch_per_page,
     )
     data = []
     for s in students:
@@ -452,8 +455,8 @@ async def list_students(
         # Year
         year = (s.current_semester + 1) // 2 if s.current_semester else 4
 
-        # Filter by status if requested
-        if status and status != "All" and placement_status != status:
+        # Filter by status BEFORE paginating so total and page slices remain accurate
+        if need_status_filter and placement_status != status:
             continue
 
         data.append(
@@ -477,6 +480,11 @@ async def list_students(
             )
         )
 
+    if need_status_filter:
+        total = len(data)
+        start = (page - 1) * per_page
+        data = data[start:start + per_page]
+
     total_pages = max(1, (total + per_page - 1) // per_page)
     return PaginatedResponse(
         data=data,
@@ -491,7 +499,7 @@ async def get_student(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+    if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     student = await student_service.get_student_full(db, student_id)
     return _build_profile(student)
@@ -531,7 +539,7 @@ async def get_student_skills(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+    if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     return await student_service.get_student_skills(db, student_id)
 
@@ -542,7 +550,7 @@ async def get_student_academic_records(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+    if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     return await student_service.get_academic_records(db, student_id)
 

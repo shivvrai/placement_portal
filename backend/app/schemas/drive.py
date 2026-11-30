@@ -104,6 +104,10 @@ class ApplicationResponse(BaseModel):
     offer_joining_date: Optional[date] = None
     offer_reference_number: Optional[str] = None
     offer_recorded_at: Optional[datetime] = None
+    offer_letter_url: Optional[str] = None
+    offer_letter_status: Optional[str] = None
+    offer_joining_confirmed: Optional[bool] = None
+    offer_joining_date_confirmed: Optional[date] = None
 
     model_config = {"from_attributes": True}
 
@@ -128,6 +132,10 @@ class ApplicationStudentRow(BaseModel):
     offer_joining_date: Optional[date] = None
     offer_reference_number: Optional[str] = None
     offer_recorded_at: Optional[datetime] = None
+    offer_letter_url: Optional[str] = None
+    offer_letter_status: Optional[str] = None
+    offer_joining_confirmed: Optional[bool] = None
+    offer_joining_date_confirmed: Optional[date] = None
 
     model_config = {"from_attributes": True}
 

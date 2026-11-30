@@ -12,6 +12,7 @@ Endpoints:
 
 import re
 import uuid
+from datetime import date, datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +37,15 @@ from app.schemas.portfolio import (
 )
 
 router = APIRouter(prefix="/portfolio", tags=["Student Portfolio & Identity"])
+
+
+def _sort_date(val) -> date:
+    """Normalize date/datetime values cleanly so sorting never mixes incompatible types."""
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    return date.min
 
 
 def _build_public_portfolio(student: Student) -> PublicPortfolioResponse:
@@ -73,12 +83,14 @@ def _build_public_portfolio(student: Student) -> PublicPortfolioResponse:
     # Format projects
     projects_list: list[PublicProjectItem] = []
     featured_list: list[PublicProjectItem] = []
-    for p in sorted(student.projects, key=lambda x: (x.is_featured, x.start_date or x.created_at), reverse=True):
+    for p in sorted(student.projects, key=lambda x: (x.is_featured, _sort_date(x.start_date or x.created_at)), reverse=True):
+        techs = p.technologies or []
         item = PublicProjectItem(
             id=p.id,
             title=p.title,
             description=p.description,
-            tech_stack=p.technologies or [],
+            tech_stack=techs,
+            technologies=techs,
             github_url=p.github_url,
             live_url=p.url,
             thumbnail_url=p.thumbnail_url,
@@ -97,7 +109,7 @@ def _build_public_portfolio(student: Student) -> PublicPortfolioResponse:
 
     # Format certifications
     certs_list: list[PublicCertificationItem] = []
-    for c in sorted(student.certifications, key=lambda x: (x.is_verified, x.issue_date or x.created_at), reverse=True):
+    for c in sorted(student.certifications, key=lambda x: (x.is_verified, _sort_date(x.issue_date or x.created_at)), reverse=True):
         certs_list.append(PublicCertificationItem(
             id=c.id,
             name=c.title,
@@ -116,7 +128,7 @@ def _build_public_portfolio(student: Student) -> PublicPortfolioResponse:
 
     # Format internships
     internships_list: list[PublicInternshipItem] = []
-    for exp in sorted(student.internships, key=lambda x: (x.start_date or x.created_at), reverse=True):
+    for exp in sorted(student.internships, key=lambda x: _sort_date(x.start_date or x.created_at), reverse=True):
         internships_list.append(PublicInternshipItem(
             id=exp.id,
             company_name=exp.company_name,
@@ -143,6 +155,7 @@ def _build_public_portfolio(student: Student) -> PublicPortfolioResponse:
         department=dept_name,
         branch=branch_name,
         graduation_year=grad_year,
+        cgpa=float(student.cgpa) if student.cgpa is not None else None,
         custom_slug=student.custom_slug,
         is_public=bool(student.consent_profile_visible),
         social_links=PublicSocialLinks(

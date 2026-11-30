@@ -79,7 +79,15 @@ export default function LoginPage() {
 
     try {
       const user = await login(targetEmail, targetPassword, options);
-      const portal = user.role === 'admin' ? '/admin/dashboard' : user.role === 'student' ? '/student/dashboard' : '/tpo/dashboard';
+      const portalMap = {
+        admin: '/admin/dashboard',
+        student: '/student/dashboard',
+        tpo: '/tpo/dashboard',
+        faculty: '/faculty/dashboard',
+        hod: '/faculty/dashboard',
+        recruiter: '/recruiter/dashboard',
+      };
+      const portal = portalMap[user.role] || '/tpo/dashboard';
       navigate(portal, { replace: true });
     } catch (err) {
       if (err.isNetworkError || !err.response) {
@@ -276,7 +284,7 @@ export default function LoginPage() {
                   <span>{error}</span>
                 </div>
 
-                {networkError && (
+                {networkError && (import.meta.env.DEV || import.meta.env.VITE_USE_MOCKS === 'true') && (
                   <button
                     type="button"
                     className="demo-fallback-btn"

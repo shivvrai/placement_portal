@@ -22,6 +22,7 @@ class PublicProjectItem(BaseModel):
     title: str
     description: Optional[str] = None
     tech_stack: list[str] = []
+    technologies: list[str] = []
     github_url: Optional[str] = None
     live_url: Optional[str] = None
     thumbnail_url: Optional[str] = None
@@ -83,6 +84,7 @@ class PublicPortfolioResponse(BaseModel):
     department: str
     branch: str
     graduation_year: int
+    cgpa: Optional[float] = None
     custom_slug: Optional[str] = None
     is_public: bool = True
     social_links: PublicSocialLinks = Field(default_factory=PublicSocialLinks)

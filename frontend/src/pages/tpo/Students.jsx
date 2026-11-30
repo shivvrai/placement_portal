@@ -98,18 +98,23 @@ export default function TPOStudents() {
       setStudents(data.students || []);
       setTotalStudents(data.total || 0);
       setPage(data.page || targetPage);
-    } catch (err) {
-      console.error('Talent query failed:', err);
-      // Fallback to general getStudents if query endpoint fails
-      try {
-        const fbRes = await tpoApi.getStudents({ page: targetPage, per_page: pageSize });
-        const list = fbRes.data?.data || fbRes.data || [];
-        setStudents(list);
-        setTotalStudents(fbRes.data?.meta?.total || list.length);
-      } catch (fbErr) {
-        setError('Failed to query students from database.');
-      }
-    } finally {
+      } catch (err) {
+        console.error('Talent query failed:', err);
+        // Fallback to general getStudents if query endpoint fails
+        try {
+          const fbRes = await tpoApi.getStudents({ page: targetPage, per_page: pageSize });
+          const rawList = fbRes.data?.data || fbRes.data || [];
+          const normalized = rawList.map(s => ({
+            ...s,
+            department: s.department || s.department_code || '',
+            skills: Array.isArray(s.skills) ? s.skills : [],
+          }));
+          setStudents(normalized);
+          setTotalStudents(fbRes.data?.meta?.total || normalized.length);
+        } catch (fbErr) {
+          setError('Failed to query students from database.');
+        }
+      } finally {
       setLoading(false);
     }
   }, [minCGPA, maxCGPA, maxBacklogs, selectedBranches, gradYear, placementStatus, mustHaveSkills, anyOfSkills, pageSize]);
@@ -130,8 +135,9 @@ export default function TPOStudents() {
   // Load active drives for invite dropdown
   const fetchDrives = useCallback(async () => {
     try {
-      const res = await placementApi.getDrives({ status: 'upcoming' });
-      const list = res.data?.data || res.data || [];
+      const res = await placementApi.getDrives({});
+      const allDrives = res.data?.data || res.data || [];
+      const list = allDrives.filter(d => ['upcoming', 'open', 'in_progress'].includes(d.status));
       setDrives(list);
       if (list.length > 0) setSelectedDriveId(list[0].id);
     } catch (err) {

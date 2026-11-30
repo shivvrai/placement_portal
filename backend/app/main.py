@@ -332,6 +332,9 @@ app.add_middleware(TimingMiddleware)
 
 # ─── Health Checks ───────────────────────────────────────────────
 
+_APP_START_TIME = time.monotonic()
+
+
 @app.api_route("/", methods=["GET", "HEAD"], tags=["System"])
 async def root():
     return {
@@ -344,12 +347,46 @@ async def root():
 
 
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
-@app.api_route(f"{settings.API_V1_PREFIX}/health", methods=["GET", "HEAD"], tags=["System"])
 async def health_check():
     return {
         "status": "healthy",
         "version": settings.APP_VERSION,
         "service": "ccip-backend",
+    }
+
+
+@app.api_route(f"{settings.API_V1_PREFIX}/health", methods=["GET", "HEAD"], tags=["System"])
+async def api_health_check():
+    db_connected = False
+    db_latency_ms = 0
+    try:
+        t0 = time.perf_counter()
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        db_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+        db_connected = True
+    except Exception:
+        pass
+
+    redis_connected = False
+    redis_latency_ms = 0
+    try:
+        t0 = time.perf_counter()
+        r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
+        await r.ping()
+        redis_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+        redis_connected = True
+        await r.aclose()
+    except Exception:
+        pass
+
+    return {
+        "status": "healthy" if db_connected else "degraded",
+        "version": settings.APP_VERSION,
+        "service": "ccip-backend",
+        "uptime_seconds": int(time.monotonic() - _APP_START_TIME),
+        "db": {"connected": db_connected, "latency_ms": db_latency_ms},
+        "redis": {"connected": redis_connected, "latency_ms": redis_latency_ms},
     }
 
 

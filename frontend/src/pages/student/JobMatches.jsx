@@ -211,7 +211,7 @@ function JobModal({ job, onClose, userId }) {
       setAddingToRoadmap(true);
       const roleToGenerate = job.role_category || job.title;
       if (userId) {
-        await intelligenceApi.generateRoadmap(userId, roleToGenerate);
+        await intelligenceApi.generateRoadmap(roleToGenerate);
       }
       navigate('/student/roadmap');
     } catch (err) {

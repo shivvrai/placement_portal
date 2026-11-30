@@ -1,4 +1,5 @@
 import uuid
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -26,6 +27,8 @@ class WhatIfService:
         student_dept = student.department.code if student and student.department else None
 
         drive = await db.get(PlacementDrive, drive_id)
+        if not drive:
+            raise HTTPException(status_code=404, detail="Drive not found")
         job_result = await db.execute(
             select(Job)
             .where(Job.company_id == drive.company_id, Job.is_active == True)
@@ -75,6 +78,8 @@ class WhatIfService:
         student_dept = student.department.code if student and student.department else None
 
         drive = await db.get(PlacementDrive, drive_id)
+        if not drive:
+            raise HTTPException(status_code=404, detail="Drive not found")
         job_result = await db.execute(
             select(Job)
             .where(Job.company_id == drive.company_id, Job.is_active == True)

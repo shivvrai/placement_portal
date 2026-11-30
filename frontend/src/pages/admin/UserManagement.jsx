@@ -19,12 +19,12 @@ export default function UserManagement() {
   const [uploadFile, setUploadFile] = useState(null);
   const [uploading, setUploading] = useState(false);
 
-  const fetchUsers = async (p = 1) => {
+  const fetchUsers = async (p = 1, searchOverride = searchText, roleOverride = roleFilter) => {
     setLoading(true);
     try {
       const params = { page: p, per_page: 50 };
-      if (roleFilter) params.role = roleFilter;
-      if (searchText) params.search = searchText;
+      if (roleOverride) params.role = roleOverride;
+      if (searchOverride) params.search = searchOverride;
 
       const res = await api.get('/admin/users', { params });
       setUsers(res.data?.data || []);
@@ -84,7 +84,7 @@ export default function UserManagement() {
     const reader = new FileReader();
     reader.onload = (e) => {
       const text = e.target.result;
-      const rows = text.split('\\n').filter(r => r.trim() !== '');
+      const rows = text.split(/\r?\n/).filter(r => r.trim() !== '');
       if (rows.length < 2) return message.error("CSV empty or missing headers");
       
       const headers = rows[0].split(',').map(h => h.trim().replace(/["']/g, ''));
@@ -116,9 +116,9 @@ export default function UserManagement() {
       const results = res.data.results || [];
       const successes = results.filter(r => r.status === 'success');
       
-      let csvContent = "data:text/csv;charset=utf-8,Email,Status,Reset_Link\\n";
+      let csvContent = "data:text/csv;charset=utf-8,Email,Status,Reset_Link\n";
       results.forEach(r => {
-         csvContent += `${r.email},${r.status},${window.location.origin}${r.reset_link || ''}\\n`;
+         csvContent += `${r.email},${r.status},${window.location.origin}${r.reset_link || ''}\n`;
       });
       const encodedUri = encodeURI(csvContent);
       
@@ -147,9 +147,12 @@ export default function UserManagement() {
     { title: 'Name', render: (_, record) => `${record.first_name} ${record.last_name}` },
     { title: 'Email', dataIndex: 'email' },
     { title: 'Role', dataIndex: 'role', render: (val, record) => (
-       <Select value={val} onChange={(newVal) => handleRoleChange(record.id, newVal)} style={{width: 100}}>
+       <Select value={val} onChange={(newVal) => handleRoleChange(record.id, newVal)} style={{width: 115}}>
          <Select.Option value="student">Student</Select.Option>
          <Select.Option value="tpo">TPO</Select.Option>
+         <Select.Option value="faculty">Faculty</Select.Option>
+         <Select.Option value="hod">HOD</Select.Option>
+         <Select.Option value="recruiter">Recruiter</Select.Option>
          <Select.Option value="admin">Admin</Select.Option>
        </Select>
     )},
@@ -168,13 +171,17 @@ export default function UserManagement() {
         <Space>
            <Search 
               placeholder="Search users..." 
-              onSearch={(val) => { setSearchText(val); fetchUsers(1); }} 
+              allowClear
+              onSearch={(val) => { setSearchText(val); fetchUsers(1, val, roleFilter); }} 
               style={{ width: 200 }} 
            />
-           <Select defaultValue="" style={{ width: 120 }} onChange={(val) => setRoleFilter(val)}>
+           <Select defaultValue="" style={{ width: 130 }} onChange={(val) => setRoleFilter(val)}>
               <Select.Option value="">All Roles</Select.Option>
               <Select.Option value="student">Students</Select.Option>
               <Select.Option value="tpo">TPO</Select.Option>
+              <Select.Option value="faculty">Faculty</Select.Option>
+              <Select.Option value="hod">HOD</Select.Option>
+              <Select.Option value="recruiter">Recruiter</Select.Option>
               <Select.Option value="admin">Admin</Select.Option>
            </Select>
            <Upload 

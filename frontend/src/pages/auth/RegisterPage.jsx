@@ -30,6 +30,7 @@ export default function RegisterPage() {
     first_name: '', last_name: '', email: '', password: '',
     role: 'student', roll_number: '', department_code: '',
     current_semester: 1, admission_year: new Date().getFullYear(),
+    invite_code: '',
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -40,14 +41,26 @@ export default function RegisterPage() {
     e.preventDefault();
     setLoading(true); setError('');
     try {
-      await authApi.register(form);
+      const payload = { ...form };
+      if (form.role === 'student') {
+        delete payload.invite_code;
+      } else {
+        delete payload.roll_number;
+        delete payload.current_semester;
+        delete payload.admission_year;
+        if (!['faculty', 'hod'].includes(form.role)) {
+          delete payload.department_code;
+        }
+      }
+      await authApi.register(payload);
       navigate('/login');
     } catch (err) {
       setError(err.response?.data?.detail || 'Registration failed');
     } finally { setLoading(false); }
   }
 
-  const needsDept = form.role === 'student';
+  const needsDept = ['student', 'faculty', 'hod'].includes(form.role);
+  const needsInvite = form.role !== 'student';
 
   return (
     <div style={{
@@ -150,8 +163,26 @@ export default function RegisterPage() {
               <select id="reg-role" className="input" value={form.role} onChange={e => update('role', e.target.value)} style={{ width: '100%' }}>
                 <option value="student">Student</option>
                 <option value="tpo">TPO (Placement Officer)</option>
+                <option value="faculty">Faculty</option>
+                <option value="hod">Head of Department (HOD)</option>
+                <option value="recruiter">Recruiter</option>
               </select>
             </div>
+
+            {needsInvite && (
+              <div className="input-group">
+                <label htmlFor="reg-invite">Institutional / Recruiter Invite Code</label>
+                <input
+                  id="reg-invite"
+                  className="input"
+                  placeholder="Enter verification invite code"
+                  value={form.invite_code}
+                  onChange={e => update('invite_code', e.target.value)}
+                  required
+                  style={{ width: '100%' }}
+                />
+              </div>
+            )}
 
             {/* Department — dropdown, shown for student/faculty/hod */}
             {needsDept && (

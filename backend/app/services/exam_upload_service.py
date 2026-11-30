@@ -198,8 +198,9 @@ async def process_exam_upload(
         raise ValueError(f"Upload {upload_id} not found")
 
     try:
-        # Parse the file
-        df = _parse_file(upload.file_path, upload.file_type)
+        # Parse the file without blocking the event loop
+        import asyncio
+        df = await asyncio.to_thread(_parse_file, upload.file_path, upload.file_type)
 
         if df.empty:
             upload.status = "failed"
@@ -221,12 +222,13 @@ async def process_exam_upload(
         if rank_col:
             upload.rank_column = rank_col
 
-        # Load existing students for roll number matching
+        # Load existing students for roll number matching (case-insensitive for PostgreSQL)
         roll_to_student = {}
         if roll_col:
-            roll_values = df[roll_col].dropna().astype(str).str.strip().tolist()
+            roll_values = [r.upper() for r in df[roll_col].dropna().astype(str).str.strip().tolist() if r]
             if roll_values:
-                stmt = select(Student).where(Student.roll_number.in_(roll_values))
+                from sqlalchemy import func as sqfunc
+                stmt = select(Student).where(sqfunc.upper(Student.roll_number).in_(roll_values))
                 result = await db.execute(stmt)
                 for student in result.scalars().all():
                     roll_to_student[student.roll_number.upper()] = student.id
@@ -273,8 +275,11 @@ async def process_exam_upload(
         return upload
 
     except Exception as e:
-        upload.status = "failed"
-        await db.commit()
+        await db.rollback()
+        failed_upload = await db.get(ExamUpload, upload_id)
+        if failed_upload:
+            failed_upload.status = "failed"
+            await db.commit()
         raise
 
 

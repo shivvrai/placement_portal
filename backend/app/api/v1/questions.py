@@ -6,11 +6,18 @@ from sqlalchemy import select, func
 from app.core.database import get_db
 from app.core.security import RoleChecker, get_current_user
 from app.models.user import User
-from app.models.assessment import AssessmentQuestionBank
+from app.models.assessment import AssessmentQuestionBank, AssessmentSessionQuestion
 
 router = APIRouter(prefix="/questions", tags=["Question Bank"])
 
 _authorized = RoleChecker(["tpo", "faculty", "admin"])
+_ALLOWED_QUESTION_FIELDS = {
+    "topic", "subtopic", "difficulty", "concept", "question_text",
+    "options", "question_type", "code_problem_statement", "code_input_format",
+    "code_output_format", "code_sample_inputs", "code_sample_outputs",
+    "code_test_cases", "code_language", "correct_answer", "explanation",
+    "skill_id", "source_reference", "is_active", "quality_status",
+}
 
 @router.get("")
 async def list_questions(
@@ -37,7 +44,13 @@ async def create_question(
     current_user: User = Depends(_authorized),
     db: AsyncSession = Depends(get_db)
 ):
-    question = AssessmentQuestionBank(**data)
+    filtered = {k: v for k, v in (data or {}).items() if k in _ALLOWED_QUESTION_FIELDS}
+    q_type = filtered.get("question_type") or "mcq"
+    if not filtered.get("topic") or not filtered.get("question_text"):
+        raise HTTPException(status_code=422, detail="topic and question_text are required")
+    if q_type == "mcq" and not filtered.get("correct_answer"):
+        raise HTTPException(status_code=422, detail="correct_answer is required for MCQ questions")
+    question = AssessmentQuestionBank(**filtered)
     db.add(question)
     await db.commit()
     await db.refresh(question)
@@ -55,8 +68,9 @@ async def update_question(
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
         
-    for key, value in data.items():
-        setattr(question, key, value)
+    for key, value in (data or {}).items():
+        if key in _ALLOWED_QUESTION_FIELDS:
+            setattr(question, key, value)
         
     await db.commit()
     await db.refresh(question)
@@ -83,10 +97,16 @@ async def get_question_stats(
     current_user: User = Depends(_authorized),
     db: AsyncSession = Depends(get_db)
 ):
-    # Mocked stats for now
+    rows = (await db.execute(
+        select(AssessmentSessionQuestion.is_correct).where(AssessmentSessionQuestion.question_id == question_id)
+    )).scalars().all()
+    times_asked = len(rows)
+    answered = [r for r in rows if r is not None]
+    correct_cnt = sum(1 for r in answered if r)
+    correct_rate = round(correct_cnt / len(answered), 3) if answered else 0.0
     return {
-        "times_asked": 42,
-        "asked_count": 42,
-        "correct_rate": 0.65,
-        "avg_correct_rate": 0.65
+        "times_asked": times_asked,
+        "asked_count": times_asked,
+        "correct_rate": correct_rate,
+        "avg_correct_rate": correct_rate,
     }

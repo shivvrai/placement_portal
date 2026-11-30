@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { assessmentsApi } from '../../api/endpoints';
 
 export default function AssessmentAnalytics() {
+  const navigate = useNavigate();
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -56,7 +58,12 @@ export default function AssessmentAnalytics() {
               <h2 style={{ margin: '4px 0' }}>Weakest: {analytics.weakest_topic.topic} ({analytics.weakest_topic.score}%)</h2>
               <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)' }}>Based on recent assessment results.</div>
             </div>
-            <button className="btn btn-primary" style={{ background: 'var(--accent-danger)', borderColor: 'var(--accent-danger)' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ background: 'var(--accent-danger)', borderColor: 'var(--accent-danger)' }}
+              onClick={() => navigate('/student/assessments')}
+            >
               Start Preparation
             </button>
           </div>

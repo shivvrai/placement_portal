@@ -153,7 +153,9 @@ async def update_task_status(
 
     task.status = data.status
     if data.status == "completed":
-        task.completed_at = datetime.now(timezone.utc)
+        task.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    else:
+        task.completed_at = None
 
     # Recalculate roadmap progress
     roadmap = task.roadmap

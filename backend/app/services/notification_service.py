@@ -75,11 +75,17 @@ class NotificationService:
         user_id: uuid.UUID,
         unread_only: bool = False,
         page: int = 1,
-        page_size: int = 20
+        page_size: int = 20,
+        is_read: Optional[bool] = None,
+        notif_type: Optional[str] = None,
     ) -> tuple[list[Notification], int]:
         stmt = select(Notification).where(Notification.user_id == user_id)
         if unread_only:
             stmt = stmt.where(Notification.is_read == False)
+        elif is_read is not None:
+            stmt = stmt.where(Notification.is_read == is_read)
+        if notif_type:
+            stmt = stmt.where(Notification.type == notif_type)
             
         # Unread first, then newest
         stmt = stmt.order_by(asc(Notification.is_read), desc(Notification.created_at))
@@ -123,27 +129,44 @@ class NotificationService:
             await self.db.flush()
 
     async def notify_eligible_students_new_drive(self, drive, db: AsyncSession) -> int:
-        # Find matching students
-        dept_ids = [d.id for d in drive.eligible_departments] if hasattr(drive, 'eligible_departments') else []
-        
-        stmt = select(Student).where(Student.cgpa >= (drive.min_cgpa or 0))
-        # Depending on schema, eligible_departments might be a relationship or just JSON array. Assuming we can just fetch all and filter or it's a simple match.
+        from app.models.user import Department
+        from app.models.industry import Company
+
+        # Resolve company name safely without requiring eager load on drive.company
+        company_name = "A company"
+        if getattr(drive, "company_id", None):
+            company = await db.get(Company, drive.company_id)
+            if company and company.name:
+                company_name = company.name
+        elif getattr(drive, "company", None) and getattr(drive.company, "name", None):
+            company_name = drive.company.name
+
+        stmt = select(Student)
+        if getattr(drive, "min_cgpa", None) is not None:
+            stmt = stmt.where(Student.cgpa >= drive.min_cgpa)
+
+        # eligible_departments stores list[str] department codes
+        dept_codes = [str(d).upper() for d in (getattr(drive, "eligible_departments", None) or []) if d]
+        if dept_codes:
+            stmt = stmt.join(Department, Student.department_id == Department.id).where(
+                func.upper(Department.code).in_(dept_codes)
+            )
+
         count = 0
-        students = await db.execute(stmt)
-        students = students.scalars().all()
+        students = (await db.execute(stmt)).scalars().all()
         
         for student in students:
-            # Batch publish
             await self.publish(
                 user_id=student.id,
                 type="DRIVE_OPEN",
                 title=f"New Drive: {drive.title}",
-                message=f"{drive.company_name} is hiring! Check your eligibility.",
-                link=f"/student/drives",
+                message=f"{company_name} is hiring! Check your eligibility.",
+                link="/student/drives",
                 priority="high"
             )
             count += 1
             if count % 50 == 0:
                 await db.commit() # batch commits
+        return count
 
         return count

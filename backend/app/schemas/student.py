@@ -214,7 +214,7 @@ class CertificationResponse(BaseModel):
     student_id: uuid.UUID
     name: str
     title: Optional[str] = None
-    issuing_organization: str
+    issuing_organization: Optional[str] = None
     issuer: Optional[str] = None
     issue_date: Optional[date] = None
     expiration_date: Optional[date] = None
@@ -360,8 +360,8 @@ class PublicProjectResponse(BaseModel):
 
 class PublicCertificationResponse(BaseModel):
     name: str
-    issuing_organization: str
-    issue_date: date
+    issuing_organization: Optional[str] = None
+    issue_date: Optional[date] = None
     expiration_date: Optional[date] = None
     credential_id: Optional[str] = None
     credential_url: Optional[str] = None

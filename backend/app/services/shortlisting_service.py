@@ -47,10 +47,15 @@ class ShortlistingService:
                 pass_reasons.append(f'CGPA {cgpa:.2f}')
 
         if criteria.max_backlogs is not None:
-            backlogs = 0
-            meta = getattr(student, 'extra_metadata', None) or {}
-            if isinstance(meta, dict):
-                backlogs = meta.get('backlogs_count', 0)
+            records = getattr(student, "academic_records", None) or []
+            backlogs = sum(
+                1 for rec in records
+                if getattr(rec, "status", None) == "failed" or getattr(rec, "grade", None) in ("F", "RA")
+            )
+            if backlogs == 0:
+                meta = getattr(student, 'extra_metadata', None) or {}
+                if isinstance(meta, dict):
+                    backlogs = meta.get('backlogs_count', 0)
             if backlogs > criteria.max_backlogs:
                 fail_reasons.append(f'Backlogs {backlogs} > max {criteria.max_backlogs}')
             else:
@@ -124,7 +129,8 @@ class ShortlistingService:
         stmt = (select(Application).where(Application.drive_id == drive_id).where(Application.status == 'applied')
             .options(selectinload(Application.student).selectinload(Student.department),
                      selectinload(Application.student).selectinload(Student.skills).selectinload(StudentSkill.skill),
-                     selectinload(Application.student).selectinload(Student.projects)))
+                     selectinload(Application.student).selectinload(Student.projects),
+                     selectinload(Application.student).selectinload(Student.academic_records)))
         result = await db.execute(stmt)
         applications = result.scalars().all()
 
@@ -166,6 +172,7 @@ class ShortlistingService:
             .options(selectinload(Application.student).selectinload(Student.department),
                      selectinload(Application.student).selectinload(Student.skills).selectinload(StudentSkill.skill),
                      selectinload(Application.student).selectinload(Student.projects),
+                     selectinload(Application.student).selectinload(Student.academic_records),
                      selectinload(Application.student).selectinload(Student.user)))
         result = await db.execute(stmt)
         applications = result.scalars().all()

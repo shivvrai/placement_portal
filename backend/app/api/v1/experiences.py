@@ -5,7 +5,7 @@ Prefix: /experiences
 
 import uuid
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, desc
@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.models.user import User, Student
+from app.models.user import User, Student, Department
 from app.models.experiences import InterviewExperience
 
 
@@ -169,8 +169,20 @@ async def submit_experience(
         # For non-students or admin testing, link or create student fallback
         if current_user.role == "student":
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student profile not found")
-        # Create a lightweight student link if admin/TPO tests posting
-        student = Student(id=current_user.id, roll_number=f"USR-{current_user.id.hex[:6]}")
+        # Create a lightweight student link with valid NOT NULL fields if admin/TPO tests posting
+        dept_res = await db.execute(select(Department).limit(1))
+        dept = dept_res.scalar_one_or_none()
+        if not dept:
+            dept = Department(code="GEN", name="General Department")
+            db.add(dept)
+            await db.flush()
+        student = Student(
+            id=current_user.id,
+            roll_number=f"USR-{current_user.id.hex[:6]}",
+            department_id=dept.id,
+            current_semester=1,
+            admission_year=datetime.now(timezone.utc).year,
+        )
         db.add(student)
         await db.flush()
 

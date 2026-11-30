@@ -182,7 +182,7 @@ export default function SkillGap() {
     try {
       setGeneratingRoadmap(true);
       if (user?.id) {
-        await intelligenceApi.generateRoadmap(user.id, targetRole);
+        await intelligenceApi.generateRoadmap(targetRole);
       }
       navigate('/student/roadmap');
     } catch (err) {

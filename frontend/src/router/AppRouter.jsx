@@ -9,6 +9,9 @@ import { useAuth } from '../context/AuthContext';
 // Auth pages
 import LoginPage from '../pages/auth/LoginPage';
 import RegisterPage from '../pages/auth/RegisterPage';
+import ResetPasswordPage from '../pages/auth/ResetPasswordPage';
+import FacultyDashboard, { FacultyLayout } from '../pages/faculty/FacultyDashboard';
+import RecruiterDashboard, { RecruiterLayout } from '../pages/recruiter/RecruiterDashboard';
 
 // Admin portal
 import AdminLayout from '../layouts/AdminLayout';
@@ -56,6 +59,18 @@ import ExamUploads from '../pages/tpo/ExamUploads';
 // Shared
 import NotFound from '../pages/NotFound';
 
+function _homeForRole(role) {
+  const map = {
+    admin: '/admin/dashboard',
+    student: '/student/dashboard',
+    tpo: '/tpo/dashboard',
+    faculty: '/faculty/dashboard',
+    hod: '/faculty/dashboard',
+    recruiter: '/recruiter/dashboard',
+  };
+  return map[role] || '/login';
+}
+
 function ProtectedRoute({ children, roles }) {
   const { user, loading } = useAuth();
 
@@ -71,7 +86,7 @@ function ProtectedRoute({ children, roles }) {
   }
 
   if (!user) return <Navigate to="/login" replace />;
-  if (roles && !roles.includes(user.role)) return <Navigate to="/login" replace />;
+  if (roles && !roles.includes(user.role)) return <Navigate to={_homeForRole(user.role)} replace />;
 
   return children;
 }
@@ -85,6 +100,7 @@ export function AppRouter() {
         {/* Public */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/portfolio/slug/:slug" element={<PublicPortfolio />} />
         <Route path="/portfolio/:studentId" element={<PublicPortfolio />} />
         <Route path="/student/portfolio/:studentId" element={<PublicPortfolio />} />
@@ -94,7 +110,7 @@ export function AppRouter() {
           path="/"
           element={
             user
-              ? <Navigate to={`/${user.role === 'admin' ? 'admin' : user.role === 'student' ? 'student' : 'tpo'}/dashboard`} replace />
+              ? <Navigate to={_homeForRole(user.role)} replace />
               : <Navigate to="/login" replace />
           }
         />
@@ -113,6 +129,7 @@ export function AppRouter() {
           <Route path="migration" element={<DataMigration />} />
           <Route path="users" element={<UserManagement />} />
           <Route path="settings" element={<SystemSettings />} />
+          <Route path="notifications" element={<Notifications />} />
         </Route>
 
         {/* ─── Student Portal ─── */}
@@ -130,7 +147,7 @@ export function AppRouter() {
           <Route path="matches" element={<JobMatches />} />
           <Route path="skill-gap" element={<SkillGap />} />
           {/* <Route path="roadmap" element={<Roadmap />} /> */}
-          <Route path="roadmap" element={<Navigate to="/student/prep" replace />} />
+          <Route path="roadmap" element={<Roadmap />} />
           <Route path="notifications" element={<Notifications />} />
           <Route path="drives" element={<PlacementDrives />} />
           <Route path="drives/:id" element={<DriveDetail />} />
@@ -138,8 +155,7 @@ export function AppRouter() {
           <Route path="assessments" element={<AssessmentsList />} />
           <Route path="assessments/:id/take" element={<AssessmentTake />} />
           <Route path="assessments/analytics" element={<AssessmentAnalytics />} />
-          {/* <Route path="skill-trends" element={<SkillTrends />} /> */}
-          <Route path="skill-trends" element={<Navigate to="/student/benchmark" replace />} />
+          <Route path="skill-trends" element={<SkillTrends />} />
           <Route path="benchmark" element={<Benchmark />} />
           <Route path="quiz" element={<QuizCenter />} />
           <Route path="mentorship" element={<AlumniMentorship />} />
@@ -168,6 +184,35 @@ export function AppRouter() {
           <Route path="offers" element={<OfferPipeline />} />
           <Route path="analytics" element={<TPOAnalytics />} />
           <Route path="exam-uploads" element={<ExamUploads />} />
+          <Route path="notifications" element={<Notifications />} />
+        </Route>
+
+        {/* ─── Faculty / HOD Portal ─── */}
+        <Route
+          path="/faculty"
+          element={
+            <ProtectedRoute roles={['faculty', 'hod', 'admin']}>
+              <FacultyLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<FacultyDashboard />} />
+          <Route path="notifications" element={<Notifications />} />
+        </Route>
+
+        {/* ─── Recruiter Portal ─── */}
+        <Route
+          path="/recruiter"
+          element={
+            <ProtectedRoute roles={['recruiter', 'tpo', 'admin']}>
+              <RecruiterLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<RecruiterDashboard />} />
+          <Route path="notifications" element={<Notifications />} />
         </Route>
 
         <Route path="*" element={<NotFound />} />

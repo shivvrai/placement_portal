@@ -50,7 +50,7 @@ async def create_company_review(db: AsyncSession, student_id: uuid.UUID, data: C
         interview_rating=data.interview_rating,
         pros=data.pros,
         cons=data.cons,
-        advice=data.advice,
+        advice=data.advice if data.advice is not None else data.advice_to_juniors,
         interview_process=data.interview_process,
         salary_range=data.salary_range,
         is_anonymous=data.is_anonymous,
@@ -151,7 +151,10 @@ async def list_company_reviews(
 
 async def get_company_insight(db: AsyncSession, company_name: str) -> CompanyInsight:
     result = await db.execute(
-        select(CompanyInsight).where(CompanyInsight.company_name.ilike(f"%{company_name}%"))
+        select(CompanyInsight)
+        .where(CompanyInsight.company_name.ilike(f"%{company_name}%"))
+        .order_by(CompanyInsight.total_reviews.desc())
+        .limit(1)
     )
     insight = result.scalar_one_or_none()
     if not insight:
@@ -295,6 +298,10 @@ async def upload_document(db: AsyncSession, student_id: uuid.UUID, data: Documen
             detail="File size exceeds the maximum allowed ceiling of 10MB.",
         )
 
+    expiry_dt = data.expiry_date
+    if expiry_dt is not None and expiry_dt.tzinfo is not None:
+        expiry_dt = expiry_dt.astimezone(timezone.utc).replace(tzinfo=None)
+
     doc = StudentDocument(
         student_id=student_id,
         document_type=data.document_type,
@@ -306,7 +313,7 @@ async def upload_document(db: AsyncSession, student_id: uuid.UUID, data: Documen
         file_checksum=data.file_checksum,
         mime_type=data.mime_type,
         tags=data.tags,
-        expiry_date=data.expiry_date,
+        expiry_date=expiry_dt,
         is_shared_with_tpo=data.is_shared_with_tpo,
     )
     db.add(doc)

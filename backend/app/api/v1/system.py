@@ -5,10 +5,12 @@ Routes:
   GET  /api/v1/system/audit-logs    — paginated audit trail with filters
 """
 
+import asyncio
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
+
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +22,7 @@ from app.models.system import AuditLog
 router = APIRouter(prefix="/system", tags=["System & Audit"])
 
 _tpo_admin = RoleChecker(["tpo", "admin"])
+_admin_only = RoleChecker(["admin"])
 
 
 # ─── Response helper ─────────────────────────────────────────────────────────
@@ -72,10 +75,12 @@ async def get_audit_logs(
             pass  # ignore malformed UUID
 
     if date_from:
-        conditions.append(AuditLog.created_at >= date_from)
+        df = date_from.astimezone(timezone.utc).replace(tzinfo=None) if date_from.tzinfo else date_from
+        conditions.append(AuditLog.created_at >= df)
 
     if date_to:
-        conditions.append(AuditLog.created_at <= date_to)
+        dt = date_to.astimezone(timezone.utc).replace(tzinfo=None) if date_to.tzinfo else date_to
+        conditions.append(AuditLog.created_at <= dt)
 
     # Count total matching rows
     from sqlalchemy import func as sqfunc
@@ -135,17 +140,20 @@ async def get_ai_status(current_user: User = Depends(get_current_user)):
 
 
 @router.post("/gemini-key", summary="Configure and test Gemini API Key")
-async def set_gemini_key(data: GeminiKeyRequest, current_user: User = Depends(get_current_user)):
+async def set_gemini_key(data: GeminiKeyRequest, current_user: User = Depends(_admin_only)):
     key = data.api_key.strip()
     if not key:
         raise HTTPException(status_code=400, detail="API key cannot be empty")
 
-    # Validate key by making a test ping to Google Gemini
+    # Validate key by making a test ping to Google Gemini without blocking the event loop
     try:
         import google.generativeai as genai
-        genai.configure(api_key=key)
-        model = genai.GenerativeModel("gemini-1.5-flash")
-        resp = model.generate_content("Ping")
+        def _ping_gemini():
+            genai.configure(api_key=key)
+            model = genai.GenerativeModel("gemini-1.5-flash")
+            return model.generate_content("Ping")
+
+        resp = await asyncio.to_thread(_ping_gemini)
         if not resp or not resp.text:
             raise ValueError("Empty response from Gemini")
     except Exception as e:

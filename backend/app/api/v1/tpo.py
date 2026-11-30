@@ -95,6 +95,7 @@ async def query_students(
             joinedload(Student.department),
             selectinload(Student.skills).selectinload(StudentSkill.skill),
             selectinload(Student.placement_outcomes),
+            selectinload(Student.academic_records),
         )
     )
 
@@ -127,6 +128,15 @@ async def query_students(
     norm_any_of = [s.lower().strip() for s in (query.any_of_skills or []) if s.strip()]
 
     for s in all_students:
+        # Backlogs filter from academic records
+        if query.max_backlogs is not None:
+            backlogs = sum(
+                1 for rec in (s.academic_records or [])
+                if rec.status == "failed" or rec.grade in ("F", "RA")
+            )
+            if backlogs > query.max_backlogs:
+                continue
+
         s_skills_map = {
             ss.skill.normalized_name.lower(): float(ss.confidence)
             for ss in s.skills if ss.skill
@@ -163,9 +173,9 @@ async def query_students(
             if not has_any:
                 continue
 
-        # Minimum average skill score filter
-        if query.min_skill_score is not None and s_skills_map:
-            avg_score = (sum(s_skills_map.values()) / len(s_skills_map)) * 100.0
+        # Minimum average skill score filter (0 skills => 0.0 avg score)
+        if query.min_skill_score is not None:
+            avg_score = (sum(s_skills_map.values()) / len(s_skills_map)) * 100.0 if s_skills_map else 0.0
             if avg_score < query.min_skill_score:
                 continue
 
@@ -291,6 +301,7 @@ async def export_cohort_csv(
             joinedload(Student.department),
             selectinload(Student.skills).selectinload(StudentSkill.skill),
             selectinload(Student.placement_outcomes),
+            selectinload(Student.academic_records),
         )
     )
     students = st_res.unique().scalars().all()
