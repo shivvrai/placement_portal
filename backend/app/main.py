@@ -4,6 +4,7 @@ CCIP — Campus Career & Curriculum Intelligence Platform
 Main FastAPI application entry point.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
@@ -15,9 +16,16 @@ from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
 import redis.asyncio as aioredis
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal, engine, IS_SQLITE, Base
+from app.core.database import (
+    AsyncSessionLocal,
+    Base,
+    IS_SQLITE,
+    engine,
+    set_db_ready_event,
+)
 from app.core.logging_config import configure_logging, logger
 from app.middleware.rls import RowLevelSecurityMiddleware
 from app.middleware.timing import TimingMiddleware
@@ -240,36 +248,56 @@ async def _seed_if_empty():
             user_count = (await db.execute(select(func.count(UserModel.id)))).scalar_one()
         if user_count == 0:
             from scripts.seed import seed
-            await seed()
+            await seed(create_tables=False)
+    except IntegrityError:
+        logger.info("Auto-seed skipped; data already exists")
     except Exception as exc:
         logger.warning("Auto-seed skipped due to error", error=str(exc))
 
 
+async def _initialize_database(ready_event: asyncio.Event) -> None:
+    """Initialize DB schema & optional seed in background so Uvicorn binds $PORT fast."""
+    try:
+        if IS_SQLITE:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await conn.run_sync(_migrate_sqlite_columns)
+        else:
+            try:
+                async with engine.begin() as ext_conn:
+                    await ext_conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            except Exception as exc:
+                logger.warning("Could not ensure pgvector extension", error=str(exc))
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        await _seed_if_empty()
+    except Exception as exc:
+        logger.error("Database startup initialization failed", error=str(exc))
+    finally:
+        ready_event.set()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan — ensure DB schema, pgvector, and upload directories exist."""
+    """Application lifespan — bind port immediately while initializing DB in background."""
     configure_logging()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     Path("uploads/offer_letters").mkdir(parents=True, exist_ok=True)
 
-    if IS_SQLITE:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-            await conn.run_sync(_migrate_sqlite_columns)
-        await _seed_if_empty()
-    else:
-        async with engine.connect() as lock_conn:
-            lock_conn = await lock_conn.execution_options(isolation_level="AUTOCOMMIT")
-            await lock_conn.execute(text("SELECT pg_advisory_lock(72839104)"))
+    ready_event = asyncio.Event()
+    set_db_ready_event(ready_event)
+    init_task = asyncio.create_task(_initialize_database(ready_event))
+    try:
+        yield
+    finally:
+        if not init_task.done():
+            init_task.cancel()
             try:
-                async with engine.begin() as conn:
-                    await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-                    await conn.run_sync(Base.metadata.create_all)
-                await _seed_if_empty()
-            finally:
-                await lock_conn.execute(text("SELECT pg_advisory_unlock(72839104)"))
-    yield
-    await engine.dispose()
+                await init_task
+            except asyncio.CancelledError:
+                pass
+        set_db_ready_event(None)
+        await engine.dispose()
 
 
 app = FastAPI(

@@ -62,3 +62,14 @@ async def test_root_and_health_endpoints_and_vercel_cors():
             preflight.headers.get("access-control-allow-origin")
             == "https://placement-portal-demo.vercel.app"
         )
+
+
+def test_render_env_skips_heavy_transformer_download(monkeypatch):
+    from app.ml.embeddings import SkillEmbedder
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("ENABLE_TRANSFORMER_EMBEDDINGS", raising=False)
+    embedder = SkillEmbedder()
+    embedder._load_model()
+    assert embedder._model is None
+    assert embedder.cosine_similarity("fastapi", "flask") == 0.84
