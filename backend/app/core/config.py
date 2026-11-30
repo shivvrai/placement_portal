@@ -7,11 +7,39 @@ Loads settings from environment variables with sensible defaults for development
 from functools import lru_cache
 from pathlib import Path
 from typing import List
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
+from sqlalchemy.engine import make_url
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 ENV_FILE = BACKEND_DIR / ".env"
 DEFAULT_DB_FILE = BACKEND_DIR / "ccip_dev.db"
+
+
+def normalize_async_database_url(raw_url: str) -> str:
+    """Normalize Postgres URLs for SQLAlchemy + asyncpg compatibility."""
+    if not raw_url or raw_url.startswith("sqlite"):
+        return raw_url
+
+    url = make_url(raw_url)
+    if url.drivername in (
+        "postgres",
+        "postgresql",
+        "postgresql+psycopg2",
+        "postgresql+psycopg",
+    ):
+        url = url.set(drivername="postgresql+asyncpg")
+
+    if url.drivername == "postgresql+asyncpg" and url.query:
+        query = dict(url.query)
+        # asyncpg.connect() expects `ssl`, not libpq's `sslmode` or `channel_binding`.
+        sslmode = query.pop("sslmode", None)
+        query.pop("channel_binding", None)
+        if sslmode and "ssl" not in query:
+            query["ssl"] = sslmode
+        url = url.set(query=query)
+
+    return url.render_as_string(hide_password=False)
 
 
 class Settings(BaseSettings):
@@ -24,6 +52,13 @@ class Settings(BaseSettings):
     # Database (defaults to absolute path of ccip_dev.db in backend directory)
     DATABASE_URL: str = f"sqlite+aiosqlite:///{DEFAULT_DB_FILE.as_posix()}"
     DATABASE_ECHO: bool = False
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        if isinstance(value, str):
+            return normalize_async_database_url(value)
+        return value
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379/0"
