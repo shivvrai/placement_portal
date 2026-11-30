@@ -8,16 +8,27 @@
 
 import axios from 'axios';
 
-export const BASE_URL =
-  import.meta.env.VITE_API_URL ||
-  (typeof window !== 'undefined' && window.location.hostname
-    ? `${window.location.protocol}//${window.location.hostname}:8000/api/v1`
-    : 'http://localhost:8000/api/v1');
+export function resolveApiBaseUrl(rawUrl = import.meta.env.VITE_API_URL) {
+  const configured = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!configured) {
+    return '/api/v1';
+  }
+  const trimmed = configured.replace(/\/+$/, '');
+  if (trimmed.endsWith('/api/v1')) {
+    return trimmed;
+  }
+  if (trimmed.endsWith('/api')) {
+    return `${trimmed}/v1`;
+  }
+  return `${trimmed}/api/v1`;
+}
+
+export const BASE_URL = resolveApiBaseUrl();
 
 export const api = axios.create({
   baseURL: BASE_URL,
   headers: { 'Content-Type': 'application/json' },
-  timeout: 15000,
+  timeout: 60000,
 });
 
 // ─── Request interceptor — attach token ──────────────────────────

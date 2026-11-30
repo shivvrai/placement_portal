@@ -436,8 +436,19 @@ async def seed():
                 await db.flush()
             skills[name] = skill
 
-        # ── 3. TPO User ──────────────────────────────────
-        print("  👤 TPO + Faculty users...")
+        # ── 3. TPO, Admin & Faculty Users ────────────────
+        print("  👤 Admin + TPO + Faculty users...")
+        admin_user = User(
+            email="admin@ccip.edu",
+            password_hash=hash_password("admin123"),
+            role="admin",
+            first_name="System",
+            last_name="Admin",
+            phone="9876543200",
+            is_active=True,
+        )
+        db.add(admin_user)
+
         tpo_user = User(
             email="tpo@ccip.edu",
             password_hash=hash_password("tpo123"),

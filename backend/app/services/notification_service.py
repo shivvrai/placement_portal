@@ -62,10 +62,11 @@ class NotificationService:
             "is_read": notif.is_read,
             "created_at": notif.created_at.isoformat()
         }
-        try:
-            await self.redis.publish(channel, json.dumps(payload))
-        except aioredis.ConnectionError as e:
-            logger.warning("Redis PUBLISH failed (fallback activated)", error=str(e), channel=channel)
+        if self.redis is not None:
+            try:
+                await self.redis.publish(channel, json.dumps(payload))
+            except (aioredis.RedisError, OSError, TimeoutError) as e:
+                logger.warning("Redis PUBLISH failed (fallback activated)", error=str(e), channel=channel)
 
         return notif
 

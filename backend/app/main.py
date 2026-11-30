@@ -5,6 +5,8 @@ Main FastAPI application entry point.
 """
 
 from contextlib import asynccontextmanager
+import os
+from pathlib import Path
 import time
 from fastapi import FastAPI, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,10 +14,10 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
 import redis.asyncio as aioredis
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from app.core.config import get_settings
-from app.core.database import engine, IS_SQLITE, Base
+from app.core.database import AsyncSessionLocal, engine, IS_SQLITE, Base
 from app.core.logging_config import configure_logging, logger
 from app.middleware.rls import RowLevelSecurityMiddleware
 from app.middleware.timing import TimingMiddleware
@@ -54,6 +56,7 @@ from app.api.v1.exam_uploads import router as exam_uploads_router
 
 # Import all models so SQLAlchemy registers them with Base.metadata
 import app.models.user  # noqa: F401
+from app.models.user import User as UserModel
 import app.models.academic  # noqa: F401
 import app.models.skill  # noqa: F401
 import app.models.portfolio  # noqa: F401
@@ -228,18 +231,43 @@ def _migrate_sqlite_columns(sync_conn):
         sync_conn.execute(text("ALTER TABLE assessment_sessions ADD COLUMN metadata JSON"))
 
 
+async def _seed_if_empty():
+    """Populate initial demo dataset once if the database has no users."""
+    if not settings.AUTO_SEED:
+        return
+    try:
+        async with AsyncSessionLocal() as db:
+            user_count = (await db.execute(select(func.count(UserModel.id)))).scalar_one()
+        if user_count == 0:
+            from scripts.seed import seed
+            await seed()
+    except Exception as exc:
+        logger.warning("Auto-seed skipped due to error", error=str(exc))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan — create tables for SQLite, ensure vector ext for PostgreSQL."""
+    """Application lifespan — ensure DB schema, pgvector, and upload directories exist."""
     configure_logging()
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    Path("uploads/offer_letters").mkdir(parents=True, exist_ok=True)
+
     if IS_SQLITE:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.run_sync(_migrate_sqlite_columns)
+        await _seed_if_empty()
     else:
-        from sqlalchemy import text
-        async with engine.begin() as conn:
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        async with engine.connect() as lock_conn:
+            lock_conn = await lock_conn.execution_options(isolation_level="AUTOCOMMIT")
+            await lock_conn.execute(text("SELECT pg_advisory_lock(72839104)"))
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                    await conn.run_sync(Base.metadata.create_all)
+                await _seed_if_empty()
+            finally:
+                await lock_conn.execute(text("SELECT pg_advisory_unlock(72839104)"))
     yield
     await engine.dispose()
 
@@ -265,8 +293,8 @@ app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(RowLevelSecurityMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origins=settings.allowed_cors_origins,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -276,8 +304,19 @@ app.add_middleware(TimingMiddleware)
 
 # ─── Health Checks ───────────────────────────────────────────────
 
-@app.get("/health", tags=["System"])
-@app.get(f"{settings.API_V1_PREFIX}/health", tags=["System"])
+@app.api_route("/", methods=["GET", "HEAD"], tags=["System"])
+async def root():
+    return {
+        "status": "ok",
+        "service": "ccip-backend",
+        "version": settings.APP_VERSION,
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
+@app.api_route(f"{settings.API_V1_PREFIX}/health", methods=["GET", "HEAD"], tags=["System"])
 async def health_check():
     return {
         "status": "healthy",
@@ -288,35 +327,37 @@ async def health_check():
 
 @app.get("/health/ready", tags=["System"])
 async def health_ready(response: Response):
-    """Readiness probe checking DB and Redis responsiveness."""
+    """Readiness probe checking DB and optional Redis responsiveness."""
     db_ok = False
-    redis_ok = False
+    redis_status = "unavailable"
     try:
-        t0 = time.perf_counter()
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        if (time.perf_counter() - t0) * 1000 < 500:
-            db_ok = True
+        db_ok = True
     except Exception:
         pass
 
+    redis_configured = bool(
+        settings.REDIS_URL
+        and settings.REDIS_URL != "redis://localhost:6379/0"
+    )
     try:
-        t0 = time.perf_counter()
-        r = aioredis.from_url(settings.REDIS_URL, socket_timeout=1)
+        r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
         await r.ping()
-        if (time.perf_counter() - t0) * 1000 < 500:
-            redis_ok = True
+        redis_status = "ok"
         await r.aclose()
     except Exception:
-        # SQLite dev/test fallback
-        if IS_SQLITE:
-            redis_ok = True
+        if IS_SQLITE or not redis_configured:
+            redis_status = "skipped"
 
-    if db_ok and redis_ok:
-        return {"status": "ready"}
-    else:
-        response.status_code = 503
-        return {"status": "not ready"}
+    if db_ok and redis_status in ("ok", "skipped"):
+        return {"status": "ready", "database": "ok", "redis": redis_status}
+    response.status_code = 503
+    return {
+        "status": "not ready",
+        "database": "ok" if db_ok else "unavailable",
+        "redis": redis_status,
+    }
 
 
 # ─── API v1 Routers ─────────────────────────────────────────────

@@ -1,0 +1,64 @@
+"""Tests for Render & Vercel deployment readiness (CORS, health probes, URL config)."""
+
+import re
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.core.config import Settings
+from app.main import app
+
+
+def test_cors_origins_parses_csv_json_and_frontend_url():
+    s_csv = Settings(
+        CORS_ORIGINS="https://a.vercel.app/, https://b.example.com",
+        FRONTEND_URL="https://custom.example.com/",
+    )
+    assert s_csv.allowed_cors_origins == [
+        "https://a.vercel.app",
+        "https://b.example.com",
+        "https://custom.example.com",
+    ]
+
+    s_single = Settings(CORS_ORIGINS="https://single.vercel.app")
+    assert s_single.allowed_cors_origins == ["https://single.vercel.app"]
+
+    s_json = Settings(CORS_ORIGINS='["https://one.vercel.app", "http://localhost:5173"]')
+    assert s_json.allowed_cors_origins == ["https://one.vercel.app", "http://localhost:5173"]
+
+
+def test_default_cors_regex_allows_vercel_and_localhost():
+    s = Settings()
+    pattern = re.compile(s.CORS_ORIGIN_REGEX)
+    assert pattern.match("https://placement-portal.vercel.app")
+    assert pattern.match("https://placement-portal-git-main-team.vercel.app")
+    assert pattern.match("http://localhost:5173")
+    assert pattern.match("http://127.0.0.1:3000")
+    assert not pattern.match("https://evil-site.com")
+
+
+@pytest.mark.asyncio
+async def test_root_and_health_endpoints_and_vercel_cors():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        for method in ("GET", "HEAD"):
+            resp_root = await client.request(method, "/")
+            assert resp_root.status_code == 200
+            resp_health = await client.request(method, "/health")
+            assert resp_health.status_code == 200
+
+        resp_ready = await client.get("/health/ready")
+        assert resp_ready.status_code == 200
+        assert resp_ready.json()["status"] == "ready"
+
+        preflight = await client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://placement-portal-demo.vercel.app",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert preflight.status_code == 200
+        assert (
+            preflight.headers.get("access-control-allow-origin")
+            == "https://placement-portal-demo.vercel.app"
+        )

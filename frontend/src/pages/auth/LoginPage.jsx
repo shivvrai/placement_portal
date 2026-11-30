@@ -7,6 +7,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { BASE_URL } from '../../api/client';
 
 const DEMO_ROLES = [
   {
@@ -83,7 +84,7 @@ export default function LoginPage() {
     } catch (err) {
       if (err.isNetworkError || !err.response) {
         setNetworkError(true);
-        setError('Cannot connect to backend server at http://127.0.0.1:8000. You can proceed immediately using Demo Mode.');
+        setError(`Cannot connect to backend server (${BASE_URL}). If the Render service is waking up, please wait a few seconds and retry, or proceed using Demo Mode.`);
       } else {
         setError(err.response?.data?.detail || 'Invalid email or password. Please verify credentials or pick a demo role.');
       }
