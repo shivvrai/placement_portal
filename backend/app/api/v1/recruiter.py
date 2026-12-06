@@ -1,4 +1,4 @@
-﻿"""
+"""
 Recruiter CRM API - Company HR portal for viewing candidates and submitting feedback.
 Prefix: /recruiter
 """
@@ -76,6 +76,8 @@ async def get_drive_applicants(
         raise HTTPException(status_code=404, detail="Drive not found")
 
     company_id = getattr(current_user, "company_id", None)
+    if current_user.role == "recruiter" and not company_id:
+        raise HTTPException(status_code=403, detail="Recruiter account is not linked to a verified company")
     if company_id and drive.company_id != company_id:
         raise HTTPException(status_code=403, detail="Not authorized to view this drive")
 
@@ -136,6 +138,8 @@ async def get_applicant_profile(
         raise HTTPException(status_code=404, detail="Application not found")
 
     company_id = getattr(current_user, "company_id", None)
+    if current_user.role == "recruiter" and not company_id:
+        raise HTTPException(status_code=403, detail="Recruiter account is not linked to a verified company")
     if company_id and app.drive and app.drive.company_id != company_id:
         raise HTTPException(status_code=403, detail="Not authorized")
 
@@ -195,6 +199,8 @@ async def submit_feedback(
         raise HTTPException(status_code=404, detail="Application not found")
 
     company_id = getattr(current_user, "company_id", None)
+    if current_user.role == "recruiter" and not company_id:
+        raise HTTPException(status_code=403, detail="Recruiter account is not linked to a verified company")
     if company_id and app.drive and app.drive.company_id != company_id:
         raise HTTPException(status_code=403, detail="Not authorized")
 
@@ -233,6 +239,8 @@ async def recruiter_dashboard(
 ):
     """Returns dashboard stats for the recruiter company."""
     company_id = getattr(current_user, "company_id", None)
+    if current_user.role == "recruiter" and not company_id:
+        raise HTTPException(status_code=403, detail="Recruiter account is not linked to a verified company")
 
     drive_stmt = select(func.count(PlacementDrive.id)).where(
         PlacementDrive.status.in_(["upcoming", "open", "in_progress"])

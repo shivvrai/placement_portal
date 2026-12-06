@@ -755,6 +755,8 @@ select.input {
 /* ─── Tables — polished ─────────────────────────────────────────── */
 
 .table-container {
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border-color);
   border-radius: var(--border-radius-lg);
@@ -930,6 +932,92 @@ tbody tr:last-child td {
   border-radius: var(--border-radius) !important;
 }
 
+.ant-card {
+  background: var(--bg-card) !important;
+  border-color: var(--glass-border) !important;
+  color: var(--text-primary) !important;
+  border-radius: var(--border-radius-lg) !important;
+  box-shadow: var(--shadow-card) !important;
+  backdrop-filter: var(--backdrop-blur);
+}
+
+.ant-card-head {
+  border-bottom-color: var(--border-color) !important;
+  color: var(--text-primary) !important;
+}
+
+.ant-card-head-title,
+.ant-typography,
+.ant-statistic-content,
+.ant-list-item {
+  color: var(--text-primary) !important;
+}
+
+.ant-statistic-title {
+  color: var(--text-muted) !important;
+  font-size: var(--font-size-xs) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ant-list-split .ant-list-item {
+  border-block-end-color: var(--border-subtle) !important;
+}
+
+.ant-progress-text {
+  color: var(--text-primary) !important;
+}
+
+.ant-progress-circle-trail {
+  stroke: var(--border-color) !important;
+}
+
+/* ─── Portal Topbar & Responsive Grids ──────────────────────────── */
+
+.portal-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 28px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  height: var(--header-height);
+  transition: background-color 0.3s ease, border-color 0.3s ease;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+
+.cohort-builder-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.cohort-builder-grid.has-filters {
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+
+.main-content {
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.card,
+.stat-card {
+  min-width: 0;
+}
+
 /* ─── Theme transitions on all surfaces ─────────────────────────── */
 
 .sidebar,
@@ -988,9 +1076,56 @@ tbody td {
 
 /* ─── Responsive ────────────────────────────────────────────────── */
 
+@media (max-width: 1080px) {
+  .cohort-builder-grid.has-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 960px) {
+  .grid-2,
+  .grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 768px) {
   .sidebar {
     width: var(--sidebar-collapsed-width);
+  }
+
+  .sidebar-subtitle,
+  .nav-section-label,
+  .nav-item-label,
+  .sidebar-user-meta,
+  .sidebar-signout-label {
+    display: none;
+  }
+
+  .sidebar-header {
+    padding: 14px 8px;
+  }
+
+  .sidebar-header > div {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sidebar-logo {
+    font-size: 0.95rem;
+  }
+
+  .nav-item {
+    justify-content: center;
+    padding: 10px 0;
+  }
+
+  .sidebar-user-row {
+    justify-content: center;
+  }
+
+  .portal-topbar {
+    padding: 10px 16px;
   }
 
   .main-content {
@@ -1002,7 +1137,7 @@ tbody td {
   }
 
   .stat-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .page-body {

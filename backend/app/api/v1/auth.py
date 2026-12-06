@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 import hashlib
+import os
+import uuid
 from app.middleware.rate_limit import limiter
 from app.models.system import UsedResetToken
 
@@ -31,7 +33,52 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
 async def register(request: Request, data: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    """Register a new user. Students require roll_number and department_code."""
+    """Register a new user. Students require roll_number and department_code; staff/recruiters require invite codes."""
+    if data.role == "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator accounts cannot be self-registered",
+        )
+
+    if data.role in ("tpo", "faculty", "hod"):
+        expected_staff_code = os.environ.get("STAFF_INVITE_CODE", "CCIP-STAFF-2026")
+        if (data.invite_code or "") != expected_staff_code:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid invite code for institutional staff registration",
+            )
+        if data.role in ("faculty", "hod") and not data.department_code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Faculty must provide department_code",
+            )
+
+    if data.role == "recruiter":
+        expected_code = os.environ.get("RECRUITER_INVITE_CODE", "RECRUIT2024")
+        if (data.invite_code or "") != expected_code:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid invite code for recruiter registration",
+            )
+        if data.company_id:
+            try:
+                uuid.UUID(str(data.company_id))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid company_id format")
+
+    if data.role == "student":
+        if not data.roll_number or not data.department_code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Students must provide roll_number and department_code",
+            )
+        dup_roll = await db.execute(select(Student).where(Student.roll_number == data.roll_number))
+        if dup_roll.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Roll number already registered",
+            )
+
     # Check if email already exists
     existing = await db.execute(select(User).where(User.email == data.email))
     if existing.scalar_one_or_none():
@@ -49,17 +96,13 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
         last_name=data.last_name,
         phone=data.phone,
     )
+    if data.role == "recruiter" and data.company_id:
+        user.company_id = uuid.UUID(str(data.company_id))
     db.add(user)
     await db.flush()  # Get user.id before creating student
 
     # If student, create student profile
     if data.role == "student":
-        if not data.roll_number or not data.department_code:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Students must provide roll_number and department_code",
-            )
-
         # Look up department
         dept_result = await db.execute(
             select(Department).where(Department.code == data.department_code)
@@ -68,8 +111,8 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
         if not department:
             # Auto-create department since DB is fresh
             department = Department(
-                code=data.department_code, 
-                name=f"{data.department_code} Department"
+                code=data.department_code,
+                name=f"{data.department_code} Department",
             )
             db.add(department)
             await db.flush()
@@ -84,11 +127,6 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
         db.add(student)
 
     elif data.role in ("faculty", "hod"):
-        if not data.department_code:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Faculty must provide department_code",
-            )
         dept_result = await db.execute(
             select(Department).where(Department.code == data.department_code)
         )
@@ -108,22 +146,6 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
             is_hod=(data.role == "hod"),
         )
         db.add(faculty)
-
-    elif request.role == "recruiter":
-        import os as _os
-        invite_code = request.invite_code or ""
-        expected_code = _os.environ.get("RECRUITER_INVITE_CODE", "RECRUIT2024")
-        if invite_code != expected_code:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Invalid invite code for recruiter registration",
-            )
-        if request.company_id:
-            import uuid as _uuid
-            try:
-                user.company_id = _uuid.UUID(str(request.company_id))
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid company_id format")
 
     return user
 
@@ -164,8 +186,21 @@ async def refresh_token(request: RefreshRequest, db: AsyncSession = Depends(get_
             detail="Invalid token type — expected refresh token",
         )
 
-    user_id = payload.get("sub")
-    result = await db.execute(select(User).where(User.id == user_id))
+    user_id_raw = payload.get("sub")
+    if not user_id_raw:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token missing subject",
+        )
+    try:
+        user_uuid = uuid.UUID(str(user_id_raw))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token subject",
+        )
+
+    result = await db.execute(select(User).where(User.id == user_uuid))
     user = result.scalar_one_or_none()
 
     if not user or not user.is_active:
@@ -208,8 +243,21 @@ async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(
             detail="Token has already been used.",
         )
 
-    user_id = payload.get("sub")
-    result = await db.execute(select(User).where(User.id == user_id))
+    user_id_raw = payload.get("sub")
+    if not user_id_raw:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid reset token subject",
+        )
+    try:
+        user_uuid = uuid.UUID(str(user_id_raw))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid reset token subject",
+        )
+
+    result = await db.execute(select(User).where(User.id == user_uuid))
     user = result.scalar_one_or_none()
     
     if not user:

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { assessmentsApi, roadmapApi, intelligenceApi } from '../../api/endpoints';
 import { Card } from '../../components/ui/Card';
@@ -13,6 +13,10 @@ export default function AssessmentTake() {
   const [session, setSession] = useState(location.state?.session || null);
   const [loading, setLoading] = useState(!session);
   const [answers, setAnswers] = useState({});
+  const answersRef = useRef({});
+  const [codeLanguages, setCodeLanguages] = useState({});
+  const [codeResults, setCodeResults] = useState({});
+  const [runningCodeId, setRunningCodeId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
   const [remediationInjected, setRemediationInjected] = useState(false);
@@ -37,23 +41,33 @@ export default function AssessmentTake() {
   }, [id, result]);
 
   useEffect(() => {
-    // If accessed directly without state, we'd normally fetch the session by ID.
-    // For MVP, we assume it's passed via router state or we show an error.
-    if (!session) {
-      // In a real app, call a GET /assessments/{id} endpoint here.
-      // Since we didn't define one, navigate back for now.
-      navigate('/student/assessments');
-    }
-  }, [session, navigate]);
+    if (session) return;
+    let active = true;
+    assessmentsApi.getSession(id)
+      .then((res) => {
+        if (active) setSession(res.data);
+      })
+      .catch(() => {
+        if (active) navigate('/student/assessments');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [id, session, navigate]);
 
   useEffect(() => {
-    if (result) return;
+    answersRef.current = answers;
+  }, [answers]);
+
+  useEffect(() => {
+    if (result || !session) return;
     
     const timer = setInterval(() => {
       setTimeLeft(prev => {
         if (prev <= 1) {
           clearInterval(timer);
-          handleSubmit(); // Auto-submit when time's up
+          handleSubmit(); // Auto-submit latest answers when time's up
           return 0;
         }
         return prev - 1;
@@ -61,20 +75,43 @@ export default function AssessmentTake() {
     }, 1000);
     
     return () => clearInterval(timer);
-  }, [result]);
+  }, [result, session]);
 
   const handleSelect = (questionId, option) => {
-    setAnswers(prev => ({
-      ...prev,
-      [questionId]: option
-    }));
+    setAnswers(prev => {
+      const next = { ...prev, [questionId]: option };
+      answersRef.current = next;
+      return next;
+    });
+  };
+
+  const handleRunCode = async (questionId) => {
+    const code = answersRef.current[questionId] || '';
+    const language = codeLanguages[questionId] || 'python';
+    if (!code.trim()) {
+      alert('Please write some code before running tests.');
+      return;
+    }
+    try {
+      setRunningCodeId(questionId);
+      const res = await assessmentsApi.submitCode(id, { question_id: questionId, code, language });
+      setCodeResults(prev => ({ ...prev, [questionId]: res.data }));
+    } catch (err) {
+      setCodeResults(prev => ({
+        ...prev,
+        [questionId]: { error: err.response?.data?.detail || 'Failed to execute tests', results: [] },
+      }));
+    } finally {
+      setRunningCodeId(null);
+    }
   };
 
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
+    if (submitting || result) return;
     setSubmitting(true);
     
-    const formattedAnswers = Object.entries(answers).map(([qId, opt]) => ({
+    const formattedAnswers = Object.entries(answersRef.current).map(([qId, opt]) => ({
       question_id: qId,
       selected_option: opt
     }));
@@ -146,6 +183,24 @@ export default function AssessmentTake() {
               <span className="score-number">{Math.round(result.score)}%</span>
             </div>
             <p>{result.correct} correct out of {result.total_questions || session.questions.length}</p>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 16, marginTop: 8, fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+              <span>🎯 Accuracy: <strong>{result.accuracy !== undefined && result.accuracy !== null ? result.accuracy : (result.total_questions > 0 ? Math.round((result.correct / result.total_questions) * 100) : 0)}%</strong></span>
+              <span>⚡ Total Answered: <strong>{result.total_questions || session.questions.length}</strong></span>
+            </div>
+            {result.weak_subtopics && result.weak_subtopics.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#ef4444', textTransform: 'uppercase', marginBottom: 6 }}>
+                  ⚠️ Topic Weaknesses Identified
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6 }}>
+                  {result.weak_subtopics.map(tag => (
+                    <span key={tag} style={{ background: 'rgba(239,68,68,0.12)', color: '#ef4444', padding: '3px 10px', borderRadius: 999, fontSize: '0.78rem', fontWeight: 600 }}>
+                      🏷️ {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           
           {remediationInjected && (
@@ -247,13 +302,24 @@ export default function AssessmentTake() {
             {q.type === 'coding' ? (
               <div style={{ marginTop: 'var(--space-4)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-2)' }}>
-                  <select className="input" style={{ width: 150, padding: '4px 8px' }}>
+                  <select
+                    className="input"
+                    style={{ width: 150, padding: '4px 8px' }}
+                    value={codeLanguages[q.id] || 'python'}
+                    onChange={(e) => setCodeLanguages(prev => ({ ...prev, [q.id]: e.target.value }))}
+                  >
                     <option value="python">Python</option>
                     <option value="java">Java</option>
                     <option value="cpp">C++</option>
                   </select>
-                  <button type="button" className="btn btn-secondary" style={{ padding: '4px 12px' }} onClick={() => alert('Tests passed!')}>
-                    ▶️ Run Tests
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ padding: '4px 12px' }}
+                    disabled={runningCodeId === q.id}
+                    onClick={() => handleRunCode(q.id)}
+                  >
+                    {runningCodeId === q.id ? 'Running...' : '▶️ Run Tests'}
                   </button>
                 </div>
                 <textarea 
@@ -263,26 +329,40 @@ export default function AssessmentTake() {
                   value={answers[q.id] || ''}
                   onChange={e => handleSelect(q.id, e.target.value)}
                 />
-                <div style={{ marginTop: 'var(--space-3)', background: 'var(--bg-secondary)', padding: 'var(--space-3)', borderRadius: 'var(--border-radius-sm)', fontSize: 'var(--font-size-sm)' }}>
-                  <div style={{ fontWeight: 600, marginBottom: 'var(--space-2)' }}>Test Results</div>
-                  <div style={{ color: '#22c55e' }}>✓ Test case 1: Passed</div>
-                  <div style={{ color: '#22c55e' }}>✓ Test case 2: Passed</div>
-                </div>
+                {codeResults[q.id] && (
+                  <div style={{ marginTop: 'var(--space-3)', background: 'var(--bg-secondary)', padding: 'var(--space-3)', borderRadius: 'var(--border-radius-sm)', fontSize: 'var(--font-size-sm)' }}>
+                    <div style={{ fontWeight: 600, marginBottom: 'var(--space-2)' }}>
+                      Test Results ({codeResults[q.id].passed ?? 0}/{codeResults[q.id].total ?? 0} passed)
+                    </div>
+                    {codeResults[q.id].error && (
+                      <div style={{ color: '#ef4444', marginBottom: 4 }}>{codeResults[q.id].error}</div>
+                    )}
+                    {(codeResults[q.id].results || []).map((tc, tcIdx) => (
+                      <div key={tcIdx} style={{ color: tc.passed ? '#22c55e' : '#ef4444' }}>
+                        {tc.passed ? `✓ Test case ${tcIdx + 1}: Passed` : `✗ Test case ${tcIdx + 1}: Failed${tc.error ? ` (${tc.error})` : ''}`}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="options-list">
-                {q.options.map((opt, oIdx) => (
-                  <label key={oIdx} className="option-label">
-                    <input
-                      type="radio"
-                      name={`q_${q.id}`}
-                      value={opt}
-                      checked={answers[q.id] === opt}
-                      onChange={() => handleSelect(q.id, opt)}
-                    />
-                    <span>{opt}</span>
-                  </label>
-                ))}
+                {q.options.map((opt, oIdx) => {
+                  const optVal = typeof opt === 'object' ? (opt.id || opt.text) : opt;
+                  const optLabel = typeof opt === 'object' ? `${opt.id ? opt.id + '. ' : ''}${opt.text}` : opt;
+                  return (
+                    <label key={oIdx} className="option-label">
+                      <input
+                        type="radio"
+                        name={`q_${q.id}`}
+                        value={optVal}
+                        checked={answers[q.id] === optVal}
+                        onChange={() => handleSelect(q.id, optVal)}
+                      />
+                      <span>{optLabel}</span>
+                    </label>
+                  );
+                })}
               </div>
             )}
           </Card>

@@ -4,11 +4,23 @@
  */
 
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip,
-  ResponsiveContainer, CartesianGrid,
+  ResponsiveContainer, CartesianGrid, Cell,
 } from 'recharts';
 import { analyticsApi, placementApi, systemApi } from '../../api/endpoints';
+import { DashboardSkeleton, ErrorBanner, EmptyState } from '../../components/ui/StateViews';
+import ChartTooltip from '../../components/ui/ChartTooltip';
+
+const APP_STATUS_COLORS = {
+  applied: '#6366f1',
+  shortlisted: '#06b6d4',
+  in_progress: '#f59e0b',
+  selected: '#22c55e',
+  rejected: '#ef4444',
+  withdrawn: '#64748b',
+};
 
 const SECTOR_COLORS = {
   Product: '#6366f1',
@@ -21,26 +33,14 @@ const SECTOR_COLORS = {
   Other: '#8b5cf6',
 };
 
-function Tooltip2({ active, payload, label }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 8, padding: 'var(--space-3) var(--space-4)' }}>
-      <div style={{ fontWeight: 600, marginBottom: 4 }}>{label}</div>
-      {payload.map(p => (
-        <div key={p.name} style={{ color: p.color, fontSize: 'var(--font-size-sm)' }}>
-          {p.name}: {p.value}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export default function TPODashboard() {
+  const [academicYear, setAcademicYear] = useState('2025-26');
   const [stats, setStats] = useState(null);
   const [deptStats, setDeptStats] = useState([]);
   const [upcomingDrives, setUpcomingDrives] = useState([]);
   const [trendData, setTrendData] = useState([]);
   const [topRecruiters, setTopRecruiters] = useState([]);
+  const [packageDist, setPackageDist] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -53,23 +53,28 @@ export default function TPODashboard() {
   const [auditTotal, setAuditTotal] = useState(0);
   const [expandedLog, setExpandedLog] = useState(null);
 
-  const fetchDashboard = async () => {
+  const fetchDashboard = async (yr = academicYear) => {
     try {
       setLoading(true);
       setError(null);
-      const [statsRes, deptRes, drivesRes, trendsRes, recsRes] = await Promise.all([
-        analyticsApi.getPlacementStats(),
-        analyticsApi.getDeptPlacement(),
-        placementApi.getDrives({ status: 'upcoming' }),
-        analyticsApi.getPlacementTrends(),
-        analyticsApi.getTopRecruiters(),
+      const [statsRes, deptRes, drivesRes, trendsRes, recsRes, pkgRes] = await Promise.all([
+        analyticsApi.getPlacementStats({ academic_year: yr }),
+        analyticsApi.getDeptPlacement({ academic_year: yr }),
+        placementApi.getDrives({ per_page: 20 }),
+        analyticsApi.getPlacementTrends({ academic_year: yr }),
+        analyticsApi.getTopRecruiters({ limit: 8 }),
+        analyticsApi.getPackageDistribution(),
       ]);
 
       setStats(statsRes.data);
       setDeptStats(deptRes.data || []);
-      setUpcomingDrives(drivesRes.data?.data || drivesRes.data || []);
+      const allDrives = drivesRes.data?.data || drivesRes.data || [];
+      setUpcomingDrives(
+        allDrives.filter(d => ['open', 'upcoming', 'in_progress'].includes(d.status)).slice(0, 5)
+      );
       setTrendData(trendsRes.data || []);
       setTopRecruiters(recsRes.data || []);
+      setPackageDist(pkgRes.data || []);
     } catch (err) {
       console.error('Failed to load dashboard:', err);
       setError('Failed to load dashboard data from server.');
@@ -79,8 +84,8 @@ export default function TPODashboard() {
   };
 
   useEffect(() => {
-    fetchDashboard();
-  }, []);
+    fetchDashboard(academicYear);
+  }, [academicYear]);
 
   // ─── Audit helpers ───────────────────────────────────────────────
   const EVENT_COLORS = {
@@ -131,18 +136,39 @@ export default function TPODashboard() {
   const deptChartData = deptStats.map(d => ({
     dept: d.department_code,
     total: d.total,
+    eligible: d.eligible ?? d.total,
     placed: d.placed,
+    offers: d.offers ?? d.placed,
     rate: d.placement_pct,
+  }));
+
+  const appFunnelData = Object.entries(stats?.application_status_breakdown || {}).map(([status, count]) => ({
+    status: status.replace('_', ' '),
+    count,
+    color: APP_STATUS_COLORS[status] || '#6366f1',
   }));
 
   return (
     <div>
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
         <div>
           <h1>TPO Dashboard</h1>
-          <p>Placement intelligence for Academic Year {stats?.academic_year || '2025–26'}</p>
+          <p>Placement intelligence for Academic Year {academicYear === 'all' ? 'All Years' : academicYear}</p>
         </div>
-        <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
+        <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'center' }}>
+          <select
+            value={academicYear}
+            onChange={(e) => setAcademicYear(e.target.value)}
+            style={{
+              background: 'var(--bg-secondary)', border: '1px solid var(--border-color)',
+              color: 'var(--text-primary)', borderRadius: 'var(--border-radius-sm)',
+              padding: '6px 12px', fontSize: 'var(--font-size-xs)',
+            }}
+          >
+            <option value="2025-26">AY 2025-26</option>
+            <option value="2026-27">AY 2026-27</option>
+            <option value="all">All Academic Years</option>
+          </select>
           <button
             id="audit-trail-btn"
             className="btn btn-secondary"
@@ -153,7 +179,7 @@ export default function TPODashboard() {
           </button>
           <button
             className="btn btn-secondary"
-            onClick={fetchDashboard}
+            onClick={() => fetchDashboard(academicYear)}
             disabled={loading}
             style={{ fontSize: 'var(--font-size-xs)' }}
           >
@@ -162,60 +188,64 @@ export default function TPODashboard() {
         </div>
       </div>
 
-      {error && (
-        <div style={{
-          padding: 'var(--space-4)',
-          marginBottom: 'var(--space-6)',
-          background: 'rgba(239, 68, 68, 0.1)',
-          border: '1px solid #ef4444',
-          borderRadius: 'var(--border-radius)',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          color: '#ef4444'
-        }}>
-          <span>{error}</span>
-          <button className="btn btn-primary" onClick={fetchDashboard} style={{ height: 28, fontSize: 'var(--font-size-xs)' }}>
-            Retry
-          </button>
-        </div>
-      )}
+      <ErrorBanner message={error} onRetry={() => fetchDashboard(academicYear)} />
 
       {loading ? (
-        <div style={{ textAlign: 'center', padding: 'var(--space-12)', color: 'var(--text-muted)' }}>
-          <div style={{ fontSize: '1.5rem', marginBottom: 'var(--space-2)' }}>⏳ Loading live dashboard metrics...</div>
-          <p>Connecting to backend database...</p>
-        </div>
+        <DashboardSkeleton cards={5} panels={2} />
       ) : (
         <div className="page-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-8)' }}>
 
-          {/* KPI cards */}
+          {/* Primary KPI cards */}
           <div className="stat-grid">
             {[
-              { label: 'Total Students', value: stats?.total_students ?? '—', unit: '', icon: '🎓' },
-              { label: 'Placed', value: stats?.placed ?? '—', unit: '', icon: '✅' },
-              { label: 'Placement %', value: stats?.placement_pct ?? '—', unit: '%', icon: '📈' },
-              { label: 'Avg Package', value: stats?.avg_package ? `₹${stats.avg_package}L` : '—', unit: '', icon: '💰' },
+              {
+                label: 'Students (Eligible / Total)',
+                value: `${stats?.eligible_students ?? stats?.total_students ?? '—'}`,
+                sub: `${stats?.total_students ?? 0} total · ${stats?.registered_students ?? stats?.registered ?? 0} applied`,
+                icon: '🎓',
+              },
+              {
+                label: 'Unique Placed Students',
+                value: stats?.placed ?? '—',
+                sub: `${stats?.placement_pct ?? 0}% of eligible · ${stats?.overall_placement_pct ?? 0}% overall`,
+                icon: '✅',
+              },
+              {
+                label: 'Total Offers Released',
+                value: stats?.offers_released ?? '—',
+                sub: `${stats?.shortlisted_candidates ?? 0} shortlisted · ${stats?.total_applications ?? 0} apps`,
+                icon: '📨',
+              },
+              {
+                label: 'Avg / Median CTC',
+                value: stats?.avg_package ? `₹${stats.avg_package}L` : '—',
+                sub: `Median ₹${stats?.median_package ?? '—'}L · High ₹${stats?.highest_package ?? '—'}L`,
+                icon: '💰',
+              },
+              {
+                label: 'Active Drives & Companies',
+                value: stats?.active_drives ?? '—',
+                sub: `${stats?.companies_visited ?? 0} companies visited`,
+                icon: '🏢',
+              },
             ].map(s => (
               <div key={s.label} className="stat-card">
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <div className="stat-card-label">{s.label}</div>
-                  <span style={{ fontSize: '1.5rem' }}>{s.icon}</span>
+                  <span style={{ fontSize: '1.4rem' }}>{s.icon}</span>
                 </div>
-                <div className="stat-card-value">
-                  {s.value}
-                  {s.unit && <span style={{ fontSize: 'var(--font-size-lg)', WebkitTextFillColor: 'inherit' }}>{s.unit}</span>}
-                </div>
+                <div className="stat-card-value">{s.value}</div>
+                <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 4 }}>{s.sub}</div>
               </div>
             ))}
           </div>
 
           {/* Two-col: trend + dept breakdown */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-6)' }}>
+          <div className="grid-2">
 
             {/* Placement trend */}
             <div className="card">
-              <div style={{ fontWeight: 600, marginBottom: 'var(--space-4)' }}>Placement Trend ({stats?.academic_year || '2025–26'})</div>
+              <div style={{ fontWeight: 600, marginBottom: 'var(--space-4)' }}>Monthly Placement &amp; Offer Trends ({academicYear === 'all' ? 'All Years' : academicYear})</div>
               {trendData.length > 0 ? (
                 <>
                   <ResponsiveContainer width="100%" height={230}>
@@ -223,50 +253,91 @@ export default function TPODashboard() {
                       <CartesianGrid stroke="var(--border-color)" strokeDasharray="4 4" />
                       <XAxis dataKey="month" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
                       <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
-                      <Tooltip content={<Tooltip2 />} />
-                      <Line type="monotone" dataKey="placed" stroke="#6366f1" strokeWidth={2.5} dot={false} name="Placed" />
-                      <Line type="monotone" dataKey="offers" stroke="#06b6d4" strokeWidth={2} strokeDasharray="6 3" dot={false} name="Offers" />
+                      <Tooltip content={<ChartTooltip />} />
+                      <Line type="monotone" dataKey="placed" stroke="#6366f1" strokeWidth={2.5} dot={{ r: 3 }} name="Unique Placed" />
+                      <Line type="monotone" dataKey="offers" stroke="#22c55e" strokeWidth={2} strokeDasharray="6 3" dot={{ r: 2 }} name="Offers" />
                     </LineChart>
                   </ResponsiveContainer>
                   <div style={{ display: 'flex', gap: 'var(--space-6)', marginTop: 'var(--space-2)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)' }}>
-                      <div style={{ width: 16, height: 3, background: '#6366f1', borderRadius: 2 }} /> Placed
+                      <div style={{ width: 16, height: 3, background: '#6366f1', borderRadius: 2 }} /> Unique Placed
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)' }}>
-                      <div style={{ width: 16, height: 3, background: '#06b6d4', borderRadius: 2 }} /> Offers
+                      <div style={{ width: 16, height: 3, background: '#22c55e', borderRadius: 2 }} /> Offers
                     </div>
                   </div>
                 </>
               ) : (
-                <div style={{ textAlign: 'center', padding: 'var(--space-8)', color: 'var(--text-muted)' }}>
-                  No placement trend data recorded yet.
-                </div>
+                <EmptyState icon="📈" title="No monthly placement trend data recorded yet" />
               )}
             </div>
 
             {/* Dept bar chart */}
             <div className="card">
-              <div style={{ fontWeight: 600, marginBottom: 'var(--space-4)' }}>Placement by Department</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-4)' }}>
+                <div style={{ fontWeight: 600 }}>Department-wise Placement (Eligible vs Placed)</div>
+                <Link to="/tpo/analytics" className="btn btn-ghost" style={{ height: 28, fontSize: 'var(--font-size-xs)' }}>Deep Dive →</Link>
+              </div>
               {deptChartData.length > 0 ? (
                 <ResponsiveContainer width="100%" height={230}>
                   <BarChart data={deptChartData} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
+                    <CartesianGrid stroke="var(--border-color)" strokeDasharray="4 4" vertical={false} />
                     <XAxis dataKey="dept" tick={{ fill: 'var(--text-muted)', fontSize: 12 }} />
                     <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
-                    <Tooltip content={<Tooltip2 />} />
-                    <Bar dataKey="total" fill="rgba(99,102,241,0.2)" radius={[4, 4, 0, 0]} name="Total" />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Bar dataKey="eligible" fill="rgba(99,102,241,0.22)" radius={[4, 4, 0, 0]} name="Eligible" />
                     <Bar dataKey="placed" fill="#6366f1" radius={[4, 4, 0, 0]} name="Placed" />
                   </BarChart>
                 </ResponsiveContainer>
               ) : (
-                <div style={{ textAlign: 'center', padding: 'var(--space-8)', color: 'var(--text-muted)' }}>
-                  No department placement data available.
-                </div>
+                <EmptyState icon="🏛️" title="No department placement data available" />
+              )}
+            </div>
+          </div>
+
+          {/* Two-col: Application Status Pipeline + Salary CTC Distribution */}
+          <div className="grid-2">
+            <div className="card">
+              <div style={{ fontWeight: 600, marginBottom: 'var(--space-4)' }}>Application Status Pipeline</div>
+              {appFunnelData.length > 0 ? (
+                <ResponsiveContainer width="100%" height={210}>
+                  <BarChart data={appFunnelData} margin={{ left: -8, right: 8, top: 4, bottom: 4 }}>
+                    <CartesianGrid stroke="var(--border-color)" strokeDasharray="4 4" vertical={false} />
+                    <XAxis dataKey="status" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Bar dataKey="count" name="Applications" radius={[6, 6, 0, 0]}>
+                      {appFunnelData.map((entry, idx) => (
+                        <Cell key={idx} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <EmptyState icon="📋" title="No applications recorded for this cycle" />
+              )}
+            </div>
+
+            <div className="card">
+              <div style={{ fontWeight: 600, marginBottom: 'var(--space-4)' }}>Salary / CTC Distribution</div>
+              {packageDist.length > 0 ? (
+                <ResponsiveContainer width="100%" height={210}>
+                  <BarChart data={packageDist} margin={{ left: -8, right: 8, top: 4, bottom: 4 }}>
+                    <CartesianGrid stroke="var(--border-color)" strokeDasharray="4 4" vertical={false} />
+                    <XAxis dataKey="band_label" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Bar dataKey="count" fill="#06b6d4" name="Offers" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <EmptyState icon="💰" title="No salary distribution data recorded" />
               )}
             </div>
           </div>
 
           {/* Two-col: top recruiters + upcoming drives */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-6)' }}>
+          <div className="grid-2">
 
             {/* Top recruiters */}
             <div className="card">

@@ -38,10 +38,11 @@ async def get_placement_stats(
 @router.get("/departments", response_model=list[DeptPlacementRow], summary="Dept-wise placement breakdown")
 @router.get("/placement/departments", response_model=list[DeptPlacementRow], summary="Dept-wise placement breakdown")
 async def get_dept_stats(
+    academic_year: str = Query("2025-26"),
     current_user: User = Depends(_tpo_or_faculty),
     db: AsyncSession = Depends(get_db),
 ):
-    return await analytics_service.get_dept_placement_stats(db)
+    return await analytics_service.get_dept_placement_stats(db, academic_year=academic_year)
 
 
 @router.get("/top-recruiters", response_model=list[RecruiterRow], summary="Top recruiters by offers")

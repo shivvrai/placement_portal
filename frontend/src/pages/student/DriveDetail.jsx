@@ -178,7 +178,7 @@ export default function DriveDetail() {
       const headers = ['Roll Number', 'Full Name', 'Department', 'CGPA', 'Status', 'Applied At'];
       const rows = students.map(s => [
         s.roll_number || s.student_id || 'N/A',
-        s.student_name || s.name || 'N/A',
+        s.student_name || s.name || ([s.first_name, s.last_name].filter(Boolean).join(' ')) || 'N/A',
         s.department || 'N/A',
         s.cgpa || 'N/A',
         s.status || 'applied',

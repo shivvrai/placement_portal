@@ -5,10 +5,10 @@
 [![Vite](https://img.shields.io/badge/Vite-8.2-646CFF?style=flat-square&logo=vite)](https://vitejs.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20+%20pgvector-4169E1?style=flat-square&logo=postgresql)](https://www.postgresql.org)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python)](https://www.python.org)
-[![Tests](https://img.shields.io/badge/Tests-76%20Passed-brightgreen?style=flat-square&logo=pytest)](https://pytest.org)
+[![Tests](https://img.shields.io/badge/Tests-230%20Passed-brightgreen?style=flat-square&logo=pytest)](https://pytest.org)
 [![Docker](https://img.shields.io/badge/Docker-Compose%20Ready-2496ED?style=flat-square&logo=docker)](https://www.docker.com)
 
-**CCIP** is an AI-powered placement management, skill analytics, and curriculum intelligence platform built for higher education institutions. It unites **Students**, **Training & Placement Officers (TPOs)**, and **Faculty / HODs** into a unified, data-driven ecosystem that bridges the gap between college curricula, student capabilities, and evolving industry hiring demand.
+**CCIP** is an AI-powered placement management, skill analytics, and curriculum intelligence platform built for higher education institutions. It unites **Students**, **Training & Placement Officers (TPOs)**, **Admins**, **Faculty / HODs**, and **Recruiters** into a unified, data-driven ecosystem that bridges the gap between college curricula, student capabilities, and evolving industry hiring demand.
 
 ---
 
@@ -18,7 +18,9 @@
 - [Role-Based Portals](#-role-based-portals)
   - [🎓 Student Portal](#-student-portal)
   - [💼 TPO Portal](#-tpo-portal)
+  - [🛡️ Admin Portal](#️-admin-portal)
   - [🏛️ Faculty & HOD Portal](#️-faculty--hod-portal)
+  - [🤝 Recruiter Portal](#-recruiter-portal)
 - [Intelligent Core Engines](#-intelligent-core-engines)
   - [1. NLP Resume & JD Parsing](#1-nlp-resume--job-description-parsing)
   - [2. Machine Learning Matching & Gap Engine](#2-machine-learning-matching--gap-engine)
@@ -68,8 +70,15 @@
 * **Deep Analytics Suite**: Year-over-Year (YoY) placement comparisons, compensation distribution histograms, sector breakdown, and department benchmarking.
 
 ### 🏛️ Faculty & HOD Portal
-* **Department Dashboard**: Cohort readiness metrics, department skill radar vs. institutional benchmarks, curriculum coverage donuts, and top missing skill leaderboards.
-* **Curriculum Mapping**: Semester-by-semester subject analysis showing syllabus coverage against current industry demand with AI-recommended course adjustments.
+* **Department Dashboard**: Cohort placement metrics, department skill radar vs. benchmarks, curriculum gap ranking, batch skill trends, top recruiters, and at-risk student monitoring.
+* **Curriculum & Mentorship Analytics**: Department switching (`CS`, `IT`, `ECE`, `AIDS`, `ME`, `EEE`), at-risk filtering, and faculty mentoring support.
+
+### 🛡️ Admin Portal
+* **Admin Super Panel**: Platform-wide user counts, placement KPIs, department placement table, database/Redis health gauges, and live system audit logs.
+* **User Management & Data Migration**: Search, role assignment, account activation toggles, bulk CSV user import, reset link generation, and institutional data migration tools.
+
+### 🤝 Recruiter Portal
+* **Recruiter CRM**: View company placement drives, shortlisted and selected candidate counts, anonymized shortlisted applicants, and submit structured interview evaluations.
 
 ---
 
@@ -106,7 +115,7 @@
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                 Frontend (React 19 + Vite)                  │
-│       Role Portals: Student  │  TPO  │  Faculty / HOD       │
+│   Portals: Student | TPO | Admin | Faculty/HOD | Recruiter  │
 └──────────────────────────────┬──────────────────────────────┘
                                │ HTTP / SSE / REST (JWT)
 ┌──────────────────────────────▼──────────────────────────────┐
@@ -133,7 +142,7 @@
 | **NLP & Text Mining** | spaCy 3.8, pdfplumber, python-docx, rapidfuzz | Resume and JD parsing & skill normalization |
 | **Machine Learning** | scikit-learn (GradientBoostingRegressor), Sentence-Transformers | Match score prediction & semantic similarity |
 | **Generative AI** | Google Gemini API (Streaming) | Context-aware AI Career Copilot |
-| **Testing** | pytest, pytest-asyncio, httpx | Automated test suites (76 tests passing) |
+| **Testing** | pytest, pytest-asyncio, httpx | Automated test suites (230 tests passing on SQLite) |
 | **Containerization** | Docker, Docker Compose | Multi-container orchestration |
 
 ---
@@ -229,11 +238,12 @@ SECRET_KEY=dev-secret-key-change-in-production-32-chars-min
 GEMINI_API_KEY=your_gemini_api_key_here  # Optional: Leave empty for offline fallback
 ```
 
-#### 3. Populate Database (Seed Script)
-Initialize the database with complete demo departments, skills, companies, jobs, placement drives, assessment questions, and student records:
+#### 3. Populate Database (Seed Scripts)
+Initialize the database with baseline demo records and synthetic multi-portal demo data (`seed_demo.py`):
 
 ```bash
 python -m scripts.seed
+python -m scripts.seed_demo
 ```
 
 #### 4. Run the Backend Server
@@ -285,10 +295,12 @@ For quick testing and evaluation, the database is pre-seeded with accounts for e
 | Role | Name | Email | Password | Access Portal |
 |---|---|---|---|---|
 | **Student** | Priya Agarwal | `priya.agarwal0@ccip.edu` | `student123` | `/student/dashboard` |
-| **TPO / Admin** | Admin TPO | `tpo@ccip.edu` | `tpo123` | `/tpo/dashboard` |
-| **Faculty / HOD**| Dr. Sharma | `faculty@ccip.edu` | `faculty123` | `/faculty/dashboard` |
+| **TPO** | Rajesh Kulkarni | `tpo@ccip.edu` | `tpo123` | `/tpo/dashboard` |
+| **Admin** | System Admin | `admin@ccip.edu` | `admin123` | `/admin/dashboard` |
+| **Faculty / HOD** | Dr. Priya Agarwal | `faculty.cs@ccip.edu` | `faculty123` | `/faculty/dashboard` |
+| **Recruiter** | HR Google | `recruiter.google.india@demo.ccip` | `recruiter123` | `/recruiter/dashboard` |
 
-*(Additional students in various departments are available: `arjun.sharma1@ccip.edu`, `sneha.reddy2@ccip.edu`, etc., all with password `student123`)*
+*(Additional synthetic students across departments use `@demo.ccip`, e.g., `divya.gupta.cs1@demo.ccip`, all with password `student123`)*
 
 ---
 
@@ -319,7 +331,7 @@ FastAPI automatically generates interactive OpenAPI documentation:
 
 ## 🧪 Running Automated Tests
 
-CCIP includes an automated test suite with **76 tests** covering API authentication, student records, UMS synchronization, ML matching, and skill assessments.
+CCIP includes an automated test suite with **230 tests** covering API authentication, student records, UMS synchronization, ML matching, resume ATS/upload flows, accreditation, company reviews, faculty/recruiter portals, and skill assessments.
 
 To run the tests:
 

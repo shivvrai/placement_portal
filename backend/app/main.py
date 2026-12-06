@@ -4,7 +4,10 @@ CCIP — Campus Career & Curriculum Intelligence Platform
 Main FastAPI application entry point.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
+import os
+from pathlib import Path
 import time
 from fastapi import FastAPI, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,10 +15,17 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
 import redis.asyncio as aioredis
-from sqlalchemy import text
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
-from app.core.database import engine, IS_SQLITE, Base
+from app.core.database import (
+    AsyncSessionLocal,
+    Base,
+    IS_SQLITE,
+    engine,
+    set_db_ready_event,
+)
 from app.core.logging_config import configure_logging, logger
 from app.middleware.rls import RowLevelSecurityMiddleware
 from app.middleware.timing import TimingMiddleware
@@ -54,6 +64,7 @@ from app.api.v1.exam_uploads import router as exam_uploads_router
 
 # Import all models so SQLAlchemy registers them with Base.metadata
 import app.models.user  # noqa: F401
+from app.models.user import User as UserModel
 import app.models.academic  # noqa: F401
 import app.models.skill  # noqa: F401
 import app.models.portfolio  # noqa: F401
@@ -228,20 +239,65 @@ def _migrate_sqlite_columns(sync_conn):
         sync_conn.execute(text("ALTER TABLE assessment_sessions ADD COLUMN metadata JSON"))
 
 
+async def _seed_if_empty():
+    """Populate initial demo dataset once if the database has no users."""
+    if not settings.AUTO_SEED:
+        return
+    try:
+        async with AsyncSessionLocal() as db:
+            user_count = (await db.execute(select(func.count(UserModel.id)))).scalar_one()
+        if user_count == 0:
+            from scripts.seed import seed
+            await seed(create_tables=False)
+    except IntegrityError:
+        logger.info("Auto-seed skipped; data already exists")
+    except Exception as exc:
+        logger.warning("Auto-seed skipped due to error", error=str(exc))
+
+
+async def _initialize_database(ready_event: asyncio.Event) -> None:
+    """Initialize DB schema & optional seed in background so Uvicorn binds $PORT fast."""
+    try:
+        if IS_SQLITE:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await conn.run_sync(_migrate_sqlite_columns)
+        else:
+            try:
+                async with engine.begin() as ext_conn:
+                    await ext_conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            except Exception as exc:
+                logger.warning("Could not ensure pgvector extension", error=str(exc))
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        await _seed_if_empty()
+    except Exception as exc:
+        logger.error("Database startup initialization failed", error=str(exc))
+    finally:
+        ready_event.set()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan — create tables for SQLite, ensure vector ext for PostgreSQL."""
+    """Application lifespan — bind port immediately while initializing DB in background."""
     configure_logging()
-    if IS_SQLITE:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-            await conn.run_sync(_migrate_sqlite_columns)
-    else:
-        from sqlalchemy import text
-        async with engine.begin() as conn:
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    yield
-    await engine.dispose()
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    Path("uploads/offer_letters").mkdir(parents=True, exist_ok=True)
+
+    ready_event = asyncio.Event()
+    set_db_ready_event(ready_event)
+    init_task = asyncio.create_task(_initialize_database(ready_event))
+    try:
+        yield
+    finally:
+        if not init_task.done():
+            init_task.cancel()
+            try:
+                await init_task
+            except asyncio.CancelledError:
+                pass
+        set_db_ready_event(None)
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -265,8 +321,8 @@ app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(RowLevelSecurityMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origins=settings.allowed_cors_origins,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -276,8 +332,21 @@ app.add_middleware(TimingMiddleware)
 
 # ─── Health Checks ───────────────────────────────────────────────
 
-@app.get("/health", tags=["System"])
-@app.get(f"{settings.API_V1_PREFIX}/health", tags=["System"])
+_APP_START_TIME = time.monotonic()
+
+
+@app.api_route("/", methods=["GET", "HEAD"], tags=["System"])
+async def root():
+    return {
+        "status": "ok",
+        "service": "ccip-backend",
+        "version": settings.APP_VERSION,
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
 async def health_check():
     return {
         "status": "healthy",
@@ -286,37 +355,74 @@ async def health_check():
     }
 
 
-@app.get("/health/ready", tags=["System"])
-async def health_ready(response: Response):
-    """Readiness probe checking DB and Redis responsiveness."""
-    db_ok = False
-    redis_ok = False
+@app.api_route(f"{settings.API_V1_PREFIX}/health", methods=["GET", "HEAD"], tags=["System"])
+async def api_health_check():
+    db_connected = False
+    db_latency_ms = 0
     try:
         t0 = time.perf_counter()
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        if (time.perf_counter() - t0) * 1000 < 500:
-            db_ok = True
+        db_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+        db_connected = True
     except Exception:
         pass
 
+    redis_connected = False
+    redis_latency_ms = 0
     try:
         t0 = time.perf_counter()
-        r = aioredis.from_url(settings.REDIS_URL, socket_timeout=1)
+        r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
         await r.ping()
-        if (time.perf_counter() - t0) * 1000 < 500:
-            redis_ok = True
+        redis_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+        redis_connected = True
         await r.aclose()
     except Exception:
-        # SQLite dev/test fallback
-        if IS_SQLITE:
-            redis_ok = True
+        pass
 
-    if db_ok and redis_ok:
-        return {"status": "ready"}
-    else:
-        response.status_code = 503
-        return {"status": "not ready"}
+    return {
+        "status": "healthy" if db_connected else "degraded",
+        "version": settings.APP_VERSION,
+        "service": "ccip-backend",
+        "uptime_seconds": int(time.monotonic() - _APP_START_TIME),
+        "db": {"connected": db_connected, "latency_ms": db_latency_ms},
+        "redis": {"connected": redis_connected, "latency_ms": redis_latency_ms},
+    }
+
+
+@app.get("/health/ready", tags=["System"])
+async def health_ready(response: Response):
+    """Readiness probe checking DB and optional Redis responsiveness."""
+    db_ok = False
+    redis_status = "unavailable"
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        pass
+
+    redis_configured = bool(
+        settings.REDIS_URL
+        and settings.REDIS_URL != "redis://localhost:6379/0"
+    )
+    try:
+        r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
+        await r.ping()
+        redis_status = "ok"
+        await r.aclose()
+    except Exception:
+        if IS_SQLITE or not redis_configured:
+            redis_status = "skipped"
+
+    if db_ok and redis_status in ("ok", "skipped"):
+        return {"status": "ready", "database": "ok", "redis": redis_status}
+    response.status_code = 503
+    return {
+        "status": "not ready",
+        "database": "ok" if db_ok else "unavailable",
+        "redis": redis_status,
+    }
 
 
 # ─── API v1 Routers ─────────────────────────────────────────────

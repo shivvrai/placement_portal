@@ -62,6 +62,7 @@ class CompanyReviewResponse(BaseModel):
     advice_to_juniors: Optional[str] = None
     interview_process: Optional[str] = None
     salary_range: Optional[str] = None
+    is_anonymous: bool = False
     is_verified: bool = False
     upvotes: int = 0
     created_at: Optional[datetime] = None

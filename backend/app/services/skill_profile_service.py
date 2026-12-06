@@ -60,7 +60,7 @@ async def update_student_skill_from_assessment(
         # The user requested to not just overwrite, but for the actual evidence score we can use the latest,
         # since the history is preserved in AssessmentSession. For simplicity, we update the current evidence.
         student_skill.confidence = confidence_score
-        student_skill.last_updated = datetime.now(timezone.utc)
+        student_skill.last_updated = datetime.now(timezone.utc).replace(tzinfo=None)
     else:
         # Create new assessment evidence
         student_skill = StudentSkill(

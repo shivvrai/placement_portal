@@ -154,7 +154,7 @@ async def update_mentorship(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    conn = await svc.update_mentorship_status(db, connection_id, new_status)
+    conn = await svc.update_mentorship_status(db, connection_id, new_status, actor_user=current_user)
     return MentorshipConnectionResponse(
         id=conn.id, alumni_id=conn.alumni_id, student_id=conn.student_id,
         status=conn.status, message=conn.message, goals=conn.goals or [],
@@ -189,7 +189,7 @@ async def schedule_session(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    session = await svc.create_session(db, data)
+    session = await svc.create_session(db, data, actor_user=current_user)
     return MentorshipSessionResponse(
         id=session.id, connection_id=session.connection_id,
         scheduled_at=session.scheduled_at, duration_minutes=session.duration_minutes,
@@ -205,7 +205,7 @@ async def rate_session(
     current_user: User = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
 ):
-    session = await svc.submit_session_feedback(db, session_id, feedback)
+    session = await svc.submit_session_feedback(db, session_id, feedback, student_id=current_user.id)
     return MentorshipSessionResponse(
         id=session.id, connection_id=session.connection_id,
         scheduled_at=session.scheduled_at, duration_minutes=session.duration_minutes,

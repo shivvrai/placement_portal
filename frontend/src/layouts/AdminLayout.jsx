@@ -25,7 +25,8 @@ const ADMIN_NAV = [
     label: 'Platform Views',
     items: [
       { path: '/tpo/dashboard', icon: '🏢', label: 'TPO Portal' },
-      { path: '/student/dashboard', icon: '🎓', label: 'Student Portal' },
+      { path: '/faculty/dashboard', icon: '🎓', label: 'Faculty Portal' },
+      { path: '/recruiter/dashboard', icon: '💼', label: 'Recruiter Portal' },
     ],
   },
 ];
@@ -35,18 +36,8 @@ export default function AdminLayout() {
     <div className="layout">
       <AppSidebar logo="CCIP" subtitle="Admin Panel" navItems={ADMIN_NAV} />
       <main className="main-content">
-        <header
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            alignItems: 'center',
-            padding: '10px 28px',
-            borderBottom: '1px solid var(--border-color)',
-            background: 'var(--bg-secondary)',
-            height: 'var(--header-height)',
-            transition: 'background-color 0.3s ease, border-color 0.3s ease',
-          }}
-        >
+        <header className="portal-topbar">
+          <span className="badge badge-success">System Admin</span>
           <NotificationBell />
         </header>
         <Outlet />

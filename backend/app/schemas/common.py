@@ -10,7 +10,7 @@ class PaginationMeta(BaseModel):
     page: int
     per_page: int
     total: int
-    total_pages: int
+    total_pages: Optional[int] = None
     page_size: Optional[int] = None
     total_items: Optional[int] = None
 
@@ -19,6 +19,8 @@ class PaginationMeta(BaseModel):
             self.page_size = self.per_page
         if self.total_items is None:
             self.total_items = self.total
+        if self.total_pages is None:
+            self.total_pages = (self.total + self.per_page - 1) // self.per_page if self.per_page > 0 else 1
 
 
 class PaginatedResponse(BaseModel):

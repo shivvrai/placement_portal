@@ -9,7 +9,7 @@ from app.models.industry import Company, Job, JobSkill, IndustrySkillTrend
 from app.models.portfolio import Project, Certification, Internship, CareerGoal, Resume
 from app.models.placement import PlacementDrive, Application, InterviewStage, PlacementOutcome
 from app.models.roadmap import Resource, ResourceSkill, Roadmap, RoadmapTask
-from app.models.system import AuditLog, UsedResetToken
+from app.models.system import AuditLog, UsedResetToken, SystemSetting
 from app.models.assessment import AssessmentQuestionBank, AssessmentSession, AssessmentSessionQuestion
 from app.models.cohort import StudentCohort, Notification
 from app.models.experiences import InterviewExperience
@@ -37,8 +37,8 @@ __all__ = [
     "PlacementDrive", "Application", "InterviewStage", "PlacementOutcome", "DriveAnnouncement",
     # Learning & Roadmap (4)
     "Resource", "ResourceSkill", "Roadmap", "RoadmapTask",
-    # Intelligence & System (2)
-    "AuditLog", "UsedResetToken",
+    # Intelligence & System (3)
+    "AuditLog", "UsedResetToken", "SystemSetting",
     "AssessmentQuestionBank", "AssessmentSession", "AssessmentSessionQuestion",
     "StudentCohort", "Notification",
     "InterviewExperience",

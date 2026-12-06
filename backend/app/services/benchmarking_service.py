@@ -10,17 +10,26 @@ from app.models.portfolio import Project, Resume
 from app.models.placement import Application
 
 class BenchmarkingService:
+    async def _get_student_with_dept(self, db: AsyncSession, student_id: uuid.UUID) -> Student | None:
+        res = await db.execute(
+            select(Student)
+            .where(Student.id == student_id)
+            .options(selectinload(Student.department))
+            .execution_options(populate_existing=True)
+        )
+        return res.scalar_one_or_none()
+
     async def get_cohort_stats(self, db: AsyncSession, student_id: uuid.UUID, scope: str = "department") -> dict:
-        student = await db.get(Student, student_id, options=[selectinload(Student.department)])
+        student = await self._get_student_with_dept(db, student_id)
         query = select(Student)
-        if scope == "department" and student.department_id:
+        if scope == "department" and student and student.department_id:
             query = query.where(Student.department_id == student.department_id)
         
         peers = (await db.execute(query)).scalars().all()
         peer_ids = [p.id for p in peers]
         
         cgpas = [float(p.cgpa) for p in peers if p.cgpa is not None]
-        student_cgpa = float(student.cgpa) if student.cgpa else 0.0
+        student_cgpa = float(student.cgpa) if student and student.cgpa else 0.0
         
         cgpa_stats = {
             "value": student_cgpa,
@@ -115,7 +124,7 @@ class BenchmarkingService:
         return res
 
     async def get_readiness_score(self, db: AsyncSession, student_id: uuid.UUID) -> dict:
-        student = await db.get(Student, student_id, options=[selectinload(Student.department)])
+        student = await self._get_student_with_dept(db, student_id)
         if not student:
             return {}
             
@@ -171,7 +180,7 @@ class BenchmarkingService:
         and generates distribution parameters (mean, std, median),
         Radar Chart overlay (Candidate vs Dept Avg vs Top 10%), and Bell Curve data.
         """
-        student = await db.get(Student, student_id, options=[selectinload(Student.department)])
+        student = await self._get_student_with_dept(db, student_id)
         dept_id = student.department_id if student else None
         dept_name = student.department.name if student and student.department else "Computer Science"
 
@@ -184,7 +193,8 @@ class BenchmarkingService:
         peer_ids = [p.id for p in peers]
 
         # 1. CGPA Dimension
-        cgpas = [float(p.cgpa) for p in peers if p.cgpa is not None]
+        cgpas_by_id = {p.id: float(p.cgpa) for p in peers if p.cgpa is not None}
+        cgpas = list(cgpas_by_id.values())
         if not cgpas:
             cgpas = [8.0]
         stu_cgpa = float(student.cgpa) if student and student.cgpa else 7.5
@@ -239,8 +249,7 @@ class BenchmarkingService:
         # Calculate Department Rank R = (Students with higher composite score) + 1
         composite_scores = {}
         for pid in peer_ids:
-            idx = peer_ids.index(pid)
-            c = (cgpas[idx] / 10.0 * 35.0) if idx < len(cgpas) else 25.0
+            c = (cgpas_by_id[pid] / 10.0 * 35.0) if pid in cgpas_by_id else 25.0
             s = min(30.0, (skill_counts.get(pid, 5) / 15.0) * 30.0)
             a = assess_rates.get(pid, 70.0) * 0.20
             i = interview_scores.get(pid, 70.0) * 0.15

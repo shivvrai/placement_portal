@@ -54,7 +54,7 @@ async def _build_temporal_series(db: AsyncSession) -> dict[str, list[float]]:
     Returns: {skill_name: [count_month_1, count_month_2, ...]}
     where months are ordered chronologically (oldest first).
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     # Look back 18 months for temporal signal
     lookback = now - timedelta(days=18 * 30)
     

@@ -44,6 +44,11 @@ class SkillEmbedder:
 
     def _load_model(self):
         if self._model is None:
+            disable = os.getenv("DISABLE_TRANSFORMER_EMBEDDINGS", "").lower() == "true"
+            on_render = os.getenv("RENDER", "").lower() == "true"
+            force_enable = os.getenv("ENABLE_TRANSFORMER_EMBEDDINGS", "").lower() == "true"
+            if disable or (on_render and not force_enable):
+                return
             try:
                 from sentence_transformers import SentenceTransformer
                 logger.info("Loading SentenceTransformer model: %s", self.model_name)

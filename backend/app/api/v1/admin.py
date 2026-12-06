@@ -5,7 +5,7 @@ from typing import Optional
 import secrets
 from fastapi import APIRouter, Depends, Query, UploadFile, File, Request, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from jose import jwt
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +14,7 @@ from app.core.security import get_current_user, RoleChecker, hash_password
 from app.core.config import get_settings
 from app.core.audit import record_audit_event
 from app.models.user import User, Student, Department
+from app.models.system import AuditLog, SystemSetting
 from app.schemas.common import PaginatedResponse, PaginationMeta
 
 router = APIRouter(prefix="/admin", tags=["Admin Panel"])
@@ -25,18 +26,27 @@ async def get_users(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     role: Optional[str] = None,
+    search: Optional[str] = None,
     current_user: User = Depends(_admin_only),
     db: AsyncSession = Depends(get_db)
 ):
     stmt = select(User)
     if role:
         stmt = stmt.where(User.role == role)
+    if search and search.strip():
+        q = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                User.email.ilike(q),
+                User.first_name.ilike(q),
+                User.last_name.ilike(q),
+            )
+        )
         
     count_stmt = select(func.count()).select_from(stmt.subquery())
-    total = await db.execute(count_stmt)
-    total = total.scalar_one()
+    total = (await db.execute(count_stmt)).scalar_one()
     
-    stmt = stmt.offset((page - 1) * per_page).limit(per_page)
+    stmt = stmt.order_by(User.created_at.desc()).offset((page - 1) * per_page).limit(per_page)
     result = await db.execute(stmt)
     users = result.scalars().all()
     
@@ -54,7 +64,7 @@ async def get_users(
         
     return PaginatedResponse(
         data=data,
-        meta=PaginationMeta(page=page, per_page=per_page, total=total, total_pages=(total + per_page - 1) // per_page)
+        meta=PaginationMeta(page=page, per_page=per_page, total=total, total_pages=max(1, (total + per_page - 1) // per_page))
     )
 
 @router.patch("/users/{user_id}/role")
@@ -65,7 +75,7 @@ async def update_user_role(
     current_user: User = Depends(_admin_only),
     db: AsyncSession = Depends(get_db)
 ):
-    valid_roles = ["student", "tpo", "faculty", "hod", "admin"]
+    valid_roles = ["student", "tpo", "faculty", "hod", "admin", "recruiter"]
     if new_role not in valid_roles:
         raise HTTPException(status_code=400, detail="Invalid role")
         
@@ -79,7 +89,7 @@ async def update_user_role(
     await record_audit_event(
         db, current_user.id, "USER_ROLE_UPDATED", "User", str(user.id),
         {"old_role": old_role, "new_role": new_role},
-        request.client.host if request else None
+        request.client.host if request and request.client else None
     )
     
     await db.commit()
@@ -103,7 +113,7 @@ async def update_user_status(
     await record_audit_event(
         db, current_user.id, "USER_STATUS_UPDATED", "User", str(user.id),
         {"old_active": old_status, "new_active": is_active},
-        request.client.host if request else None
+        request.client.host if request and request.client else None
     )
     
     await db.commit()
@@ -126,7 +136,7 @@ async def generate_reset_link(
     
     await record_audit_event(
         db, current_user.id, "PASSWORD_RESET_LINK_GENERATED", "User", str(user.id),
-        {}, request.client.host if request else None
+        {}, request.client.host if request and request.client else None
     )
     await db.commit()
     
@@ -141,77 +151,84 @@ async def bulk_import_users(
     db: AsyncSession = Depends(get_db)
 ):
     content = await file.read()
-    text = content.decode('utf-8')
+    text = content.decode('utf-8-sig', errors='replace')
     csv_reader = csv.DictReader(io.StringIO(text))
+    if not csv_reader.fieldnames or not {"email", "first_name", "last_name"}.issubset(set(csv_reader.fieldnames)):
+        raise HTTPException(status_code=400, detail="CSV must contain email, first_name, last_name headers")
     
     results = []
     
     for row in csv_reader:
+        email = (row.get('email') or '').strip()
         try:
-            email = row['email'].strip()
-            first_name = row['first_name'].strip()
-            last_name = row['last_name'].strip()
-            roll_number = row.get('roll_number', '').strip()
-            department_code = row.get('department', '').strip()
-            
-            # Check exist
-            existing = await db.execute(select(User).where(User.email == email))
-            if existing.scalar_one_or_none():
-                results.append({"email": email, "status": "failed", "reason": "Email already exists"})
-                continue
+            async with db.begin_nested():
+                if not email:
+                    raise ValueError("Missing email")
+                first_name = (row.get('first_name') or '').strip()
+                last_name = (row.get('last_name') or '').strip()
+                if not first_name or not last_name:
+                    raise ValueError("Missing first_name or last_name")
+                roll_number = (row.get('roll_number') or '').strip()
+                department_code = (row.get('department') or '').strip()
                 
-            # Random securely hashed password since it's inaccessible
-            raw_pass = secrets.token_urlsafe(16)
-            hashed = hash_password(raw_pass)
-            
-            user = User(
-                email=email,
-                first_name=first_name,
-                last_name=last_name,
-                password_hash=hashed,
-                role="student"
-            )
-            db.add(user)
-            await db.flush()
-            
-            if department_code:
-                dept_res = await db.execute(select(Department).where(Department.code == department_code))
-                dept = dept_res.scalar_one_or_none()
-                if not dept:
-                    dept = Department(code=department_code, name=f"{department_code} Department")
-                    db.add(dept)
-                    await db.flush()
-            else:
-                 # Default generic dept if missing
-                 dept_res = await db.execute(select(Department).where(Department.code == "GEN"))
-                 dept = dept_res.scalar_one_or_none()
-                 if not dept:
-                     dept = Department(code="GEN", name="General Department")
-                     db.add(dept)
-                     await db.flush()
-                     
-            student = Student(
-                id=user.id,
-                roll_number=roll_number or str(user.id)[:8],
-                department_id=dept.id,
-                current_semester=1,
-                admission_year=datetime.utcnow().year
-            )
-            db.add(student)
-            
-            # Generate reset token for export
-            expire = datetime.now(timezone.utc) + timedelta(hours=24)
-            payload = {"sub": str(user.id), "type": "reset", "exp": expire}
-            reset_token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
-            
-            results.append({"email": email, "status": "success", "reset_link": f"/reset-password?token={reset_token}"})
+                # Check exist
+                existing = await db.execute(select(User).where(User.email == email))
+                if existing.scalar_one_or_none():
+                    results.append({"email": email, "status": "failed", "reason": "Email already exists"})
+                    continue
+                    
+                # Random securely hashed password since it's inaccessible
+                raw_pass = secrets.token_urlsafe(16)
+                hashed = hash_password(raw_pass)
+                
+                user = User(
+                    email=email,
+                    first_name=first_name,
+                    last_name=last_name,
+                    password_hash=hashed,
+                    role="student"
+                )
+                db.add(user)
+                await db.flush()
+                
+                if department_code:
+                    dept_res = await db.execute(select(Department).where(Department.code == department_code))
+                    dept = dept_res.scalar_one_or_none()
+                    if not dept:
+                        dept = Department(code=department_code, name=f"{department_code} Department")
+                        db.add(dept)
+                        await db.flush()
+                else:
+                    dept_res = await db.execute(select(Department).where(Department.code == "GEN"))
+                    dept = dept_res.scalar_one_or_none()
+                    if not dept:
+                        dept = Department(code="GEN", name="General Department")
+                        db.add(dept)
+                        await db.flush()
+                         
+                student = Student(
+                    id=user.id,
+                    roll_number=roll_number or str(user.id)[:8],
+                    department_id=dept.id,
+                    current_semester=1,
+                    admission_year=datetime.now(timezone.utc).year
+                )
+                db.add(student)
+                await db.flush()
+                
+                # Generate reset token for export
+                expire = datetime.now(timezone.utc) + timedelta(hours=24)
+                payload = {"sub": str(user.id), "type": "reset", "exp": expire}
+                reset_token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+                
+                results.append({"email": email, "status": "success", "reset_link": f"/reset-password?token={reset_token}"})
             
         except Exception as e:
-            results.append({"email": row.get('email', 'unknown'), "status": "failed", "reason": str(e)})
+            results.append({"email": email or 'unknown', "status": "failed", "reason": str(e)})
 
     await record_audit_event(
         db, current_user.id, "BULK_IMPORT_EXECUTED", "System", "bulk",
-        {"total_processed": len(results)}, request.client.host if request else None
+        {"total_processed": len(results)}, request.client.host if request and request.client else None
     )
     
     await db.commit()
@@ -219,34 +236,193 @@ async def bulk_import_users(
 
 @router.get("/metrics/summary")
 async def get_metrics_summary(current_user: User = Depends(_admin_only), db: AsyncSession = Depends(get_db)):
-    tot_users = await db.execute(select(func.count(User.id)))
-    act_students = await db.execute(select(func.count(Student.id)).join(User).where(User.is_active == True))
-    
-    from app.models.placement import PlacementDrive, Application
-    drives_open = await db.execute(select(func.count(PlacementDrive.id)).where(PlacementDrive.status == "open"))
-    # Approx for today
-    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    apps_today = await db.execute(select(func.count(Application.id)).where(Application.applied_at >= today))
-    
+    import statistics
+    from sqlalchemy import distinct
+    from app.models.assessment import AssessmentSession
+    from app.models.exam_upload import ExamUpload
+    from app.models.industry import Company, Job
+    from app.models.placement import PlacementDrive, Application, PlacementOutcome
+    from app.models.prep_resources import PrepResource
+
+    tot_users = (await db.execute(select(func.count(User.id)))).scalar_one() or 0
+    act_students = (await db.execute(select(func.count(Student.id)).join(User).where(User.is_active == True))).scalar_one() or 0
+    total_students = (await db.execute(select(func.count(Student.id)))).scalar_one() or 0
+
+    # Role breakdown
+    role_rows = (await db.execute(select(User.role, func.count(User.id)).group_by(User.role))).all()
+    role_breakdown = {str(r): int(c) for r, c in role_rows if r}
+
+    # Eligible students (respecting cgpa_floor)
+    settings_row = await db.get(SystemSetting, 1)
+    cgpa_floor = 6.0
+    if settings_row and isinstance(settings_row.config, dict) and settings_row.config.get("cgpa_floor") is not None:
+        try:
+            cgpa_floor = float(settings_row.config["cgpa_floor"])
+        except (TypeError, ValueError):
+            pass
+    eligible_students = (
+        await db.execute(select(func.count(Student.id)).where(or_(Student.cgpa.is_(None), Student.cgpa >= cgpa_floor)))
+    ).scalar_one() or 0
+
+    # Department breakdown (unique placed students per dept for current active season or overall outcomes)
+    depts = (await db.execute(select(Department).order_by(Department.code))).scalars().all()
+    department_stats = []
+    for d in depts:
+        d_students = (await db.execute(select(func.count(Student.id)).where(Student.department_id == d.id))).scalar_one() or 0
+        if d_students == 0:
+            continue
+        d_placed = (
+            await db.execute(
+                select(func.count(distinct(PlacementOutcome.student_id)))
+                .join(Student, PlacementOutcome.student_id == Student.id)
+                .where(Student.department_id == d.id, PlacementOutcome.academic_year == "2025-26")
+            )
+        ).scalar_one() or 0
+        if d_placed == 0:
+            d_placed = (
+                await db.execute(
+                    select(func.count(distinct(Application.student_id)))
+                    .join(Student, Application.student_id == Student.id)
+                    .where(Student.department_id == d.id, Application.status == "selected")
+                )
+            ).scalar_one() or 0
+        department_stats.append({
+            "code": d.code,
+            "name": d.name,
+            "students": d_students,
+            "placed": d_placed,
+            "placement_pct": round((d_placed / d_students) * 100, 1) if d_students else 0.0,
+        })
+
+    # Drives & activity
+    drives_open = (await db.execute(
+        select(func.count(PlacementDrive.id)).where(PlacementDrive.status.in_(["open", "upcoming", "in_progress"]))
+    )).scalar_one() or 0
+    total_drives = (await db.execute(select(func.count(PlacementDrive.id)))).scalar_one() or 0
+
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    today = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
+    apps_today = (await db.execute(select(func.count(Application.id)).where(Application.applied_at >= today))).scalar_one() or 0
+    total_applications = (await db.execute(select(func.count(Application.id)))).scalar_one() or 0
+    assessment_sessions = (await db.execute(select(func.count(AssessmentSession.id)))).scalar_one() or 0
+    exam_uploads = (await db.execute(select(func.count(ExamUpload.id)))).scalar_one() or 0
+    prep_resources = (await db.execute(select(func.count(PrepResource.id)))).scalar_one() or 0
+
+    since_24h = now_naive - timedelta(hours=24)
+    total_events_24h = (await db.execute(select(func.count(AuditLog.id)).where(AuditLog.created_at >= since_24h))).scalar_one() or 0
+    error_events_24h = (await db.execute(
+        select(func.count(AuditLog.id)).where(
+            AuditLog.created_at >= since_24h,
+            or_(AuditLog.action.ilike("%ERROR%"), AuditLog.action.ilike("%UNAUTH%")),
+        )
+    )).scalar_one() or 0
+    error_rate_pct = round((error_events_24h / total_events_24h) * 100, 2) if total_events_24h > 0 else 0.0
+
+    # Recruiter stats
+    total_companies = (await db.execute(select(func.count(Company.id)))).scalar_one() or 0
+    active_jobs = (await db.execute(select(func.count(Job.id)).where(Job.is_active == True))).scalar_one() or 0
+    recruiter_users = role_breakdown.get("recruiter", 0)
+
+    # Placement performance (2025-26 or overall selected)
+    sel_rows = (
+        await db.execute(
+            select(Application.student_id, Application.offer_ctc_lpa)
+            .where(Application.status == "selected")
+        )
+    ).all()
+    unique_placed = len({r[0] for r in sel_rows if r[0]})
+    total_offers = len(sel_rows)
+    if unique_placed == 0:
+        po_rows = (await db.execute(select(PlacementOutcome.student_id, PlacementOutcome.salary_ctc))).all()
+        unique_placed = len({r[0] for r in po_rows if r[0]})
+        total_offers = len(po_rows)
+        ctcs = [float(r[1]) for r in po_rows if r[1] is not None]
+    else:
+        ctcs = [float(r[1]) for r in sel_rows if r[1] is not None]
+    denom = eligible_students if eligible_students > 0 else total_students
+
     return {
-        "total_users": tot_users.scalar_one(),
-        "active_students": act_students.scalar_one(),
-        "drives_open": drives_open.scalar_one(),
-        "applications_today": apps_today.scalar_one(),
-        "error_rate_24h": 0.0  # Placeholder unless queried from AuditLog
+        "total_users": tot_users,
+        "active_students": act_students,
+        "total_students": total_students,
+        "eligible_students": eligible_students,
+        "total_departments": len(department_stats),
+        "drives_open": drives_open,
+        "total_drives": total_drives,
+        "applications_today": apps_today,
+        "error_rate_24h": error_rate_pct,
+        "error_rate_24h_percent": error_rate_pct,
+        "role_breakdown": role_breakdown,
+        "department_stats": department_stats,
+        "recruiter_stats": {
+            "total_companies": total_companies,
+            "active_jobs": active_jobs,
+            "recruiter_users": recruiter_users,
+        },
+        "platform_activity": {
+            "total_applications": total_applications,
+            "assessment_sessions": assessment_sessions,
+            "exam_uploads": exam_uploads,
+            "prep_resources": prep_resources,
+            "audit_events_24h": total_events_24h,
+        },
+        "placement_performance": {
+            "unique_placed": unique_placed,
+            "total_offers": total_offers,
+            "placement_pct": round((unique_placed / denom) * 100, 1) if denom else 0.0,
+            "avg_ctc_lpa": round(statistics.mean(ctcs), 2) if ctcs else 0.0,
+            "highest_ctc_lpa": round(max(ctcs), 2) if ctcs else 0.0,
+        },
     }
+
+
+_DEFAULT_SYSTEM_SETTINGS = {
+    "academic_year": "2026-27",
+    "cgpa_floor": 6.0,
+    "student_self_reg": True,
+    "notification_templates": "Hello {name},\n\nThere is a new placement update on CCIP.",
+    "branding_logo": "",
+    "primary_color": "#1890ff",
+}
+
 
 @router.get("/settings")
-async def get_settings_dummy(current_user: User = Depends(_admin_only)):
-    return {
-         "academic_year": "2026-2027",
-         "cgpa_floor": 6.0,
-         "student_self_reg": True
-    }
+async def get_settings_endpoint(current_user: User = Depends(_admin_only), db: AsyncSession = Depends(get_db)):
+    row = await db.get(SystemSetting, 1)
+    config = dict(_DEFAULT_SYSTEM_SETTINGS)
+    if row and isinstance(row.config, dict):
+        config.update(row.config)
+    return config
+
 
 @router.patch("/settings")
-async def update_settings_dummy(data: dict, current_user: User = Depends(_admin_only)):
-    return {"message": "Settings updated"}
+async def update_settings_endpoint(
+    data: dict,
+    request: Request = None,
+    current_user: User = Depends(_admin_only),
+    db: AsyncSession = Depends(get_db),
+):
+    allowed_keys = set(_DEFAULT_SYSTEM_SETTINGS.keys())
+    filtered = {k: v for k, v in (data or {}).items() if k in allowed_keys}
+    row = await db.get(SystemSetting, 1)
+    if not row:
+        merged = dict(_DEFAULT_SYSTEM_SETTINGS)
+        merged.update(filtered)
+        row = SystemSetting(id=1, config=merged)
+        db.add(row)
+    else:
+        merged = dict(_DEFAULT_SYSTEM_SETTINGS)
+        if isinstance(row.config, dict):
+            merged.update(row.config)
+        merged.update(filtered)
+        row.config = merged
+    await record_audit_event(
+        db, current_user.id, "SYSTEM_SETTINGS_UPDATED", "SystemSetting", "1",
+        {"updated_keys": list(filtered.keys())},
+        request.client.host if request and request.client else None,
+    )
+    await db.commit()
+    return {"message": "Settings updated", "settings": merged}
 
 
 # ─── Institutional Data Migration & Bulk Ingestion ───────────────────────────

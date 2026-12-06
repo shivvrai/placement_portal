@@ -385,7 +385,7 @@ ASSESSMENT_QUESTIONS = [
 
 # ─── Main Seed Function ────────────────────────────────────────────
 
-async def seed():
+async def seed(create_tables: bool = True):
     # Import models inside function to avoid import issues
     from app.models.user import User, Student, Department, Faculty
     from app.models.skill import Skill, StudentSkill, CurriculumSkill
@@ -394,9 +394,10 @@ async def seed():
     from app.models.academic import Subject, Semester, AcademicRecord
     from app.models.assessment import AssessmentQuestionBank
 
-    print("🔧 Creating tables...")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    if create_tables:
+        print("🔧 Creating tables...")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
     print("🌱 Seeding data...")
     async with AsyncSessionLocal() as db:
@@ -410,34 +411,47 @@ async def seed():
 
         # ── 1. Departments ────────────────────────────────
         print("  📁 Departments...")
+        existing_depts = (await db.execute(select(Department))).scalars().all()
+        depts_by_code = {d.code: d for d in existing_depts}
+        depts_by_name = {d.name: d for d in existing_depts}
         departments = {}
         for code, name in DEPARTMENT_DATA:
-            res = await db.execute(select(Department).where((Department.code == code) | (Department.name == name)))
-            dept = res.scalar_one_or_none()
+            dept = depts_by_code.get(code) or depts_by_name.get(name)
             if not dept:
-                dept = Department(code=code, name=name)
+                dept = Department(id=uuid.uuid4(), code=code, name=name)
                 db.add(dept)
-                await db.flush()
             departments[code] = dept
+        await db.flush()
 
         # ── 2. Skills Taxonomy ────────────────────────────
         print("  🧠 Skills taxonomy...")
-        skills = {}
+        existing_skills = (await db.execute(select(Skill))).scalars().all()
+        skills = {s.name: s for s in existing_skills}
         for name, category in SKILL_DATA:
-            res = await db.execute(select(Skill).where(Skill.name == name))
-            skill = res.scalar_one_or_none()
-            if not skill:
+            if name not in skills:
                 skill = Skill(
+                    id=uuid.uuid4(),
                     name=name,
                     normalized_name=name.lower(),
                     category=category,
                 )
                 db.add(skill)
-                await db.flush()
-            skills[name] = skill
+                skills[name] = skill
+        await db.flush()
 
-        # ── 3. TPO User ──────────────────────────────────
-        print("  👤 TPO + Faculty users...")
+        # ── 3. TPO, Admin & Faculty Users ────────────────
+        print("  👤 Admin + TPO + Faculty users...")
+        admin_user = User(
+            email="admin@ccip.edu",
+            password_hash=hash_password("admin123"),
+            role="admin",
+            first_name="System",
+            last_name="Admin",
+            phone="9876543200",
+            is_active=True,
+        )
+        db.add(admin_user)
+
         tpo_user = User(
             email="tpo@ccip.edu",
             password_hash=hash_password("tpo123"),
@@ -471,26 +485,30 @@ async def seed():
 
         # ── 4. Students ──────────────────────────────────
         print("  🎓 Students...")
+        student_pw_hash = hash_password("student123")
         students = []
+        student_users = []
+        student_profiles = []
         for i, name in enumerate(STUDENT_NAMES):
             parts = name.split()
             dept_code = STUDENT_DEPT_WEIGHTS[i % len(STUDENT_DEPT_WEIGHTS)]
             roll = f"{dept_code}21B{str(i + 1).zfill(3)}"
+            user_id = uuid.uuid4()
 
             user = User(
+                id=user_id,
                 email=f"{parts[0].lower()}.{parts[1].lower()}{i}@ccip.edu",
-                password_hash=hash_password("student123"),
+                password_hash=student_pw_hash,
                 role="student",
                 first_name=parts[0],
                 last_name=parts[1],
                 phone=f"98765{str(10000 + i)}",
                 is_active=True,
             )
-            db.add(user)
-            await db.flush()
+            student_users.append(user)
 
             student = Student(
-                id=user.id,
+                id=user_id,
                 roll_number=roll,
                 department_id=departments[dept_code].id,
                 current_semester=random.choice([7, 8]),
@@ -500,8 +518,11 @@ async def seed():
                 consent_profile_visible=random.random() > 0.3,
                 consent_resume_analysis=random.random() > 0.4,
             )
-            db.add(student)
+            student_profiles.append(student)
             students.append((student, dept_code))
+        db.add_all(student_users)
+        await db.flush()
+        db.add_all(student_profiles)
         await db.flush()
 
         # ── 5. Student Skills ─────────────────────────────
@@ -538,8 +559,11 @@ async def seed():
         # ── 7. Jobs + Job Skills ──────────────────────────
         print("  💼 Jobs...")
         jobs = []
+        job_skills = []
         for comp_idx, title, role_cat, min_cgpa, sal_min, sal_max, eligible, req_skills in JOB_DATA:
+            job_id = uuid.uuid4()
             job = Job(
+                id=job_id,
                 company_id=companies[comp_idx].id,
                 title=title,
                 description=f"{title} role at {COMPANY_DATA[comp_idx][0]}. Looking for talented candidates.",
@@ -554,19 +578,20 @@ async def seed():
                 data_source="curated",
             )
             db.add(job)
-            await db.flush()
             jobs.append(job)
 
             # Attach required skills
             for sk_name in req_skills:
                 if sk_name in skills:
                     js = JobSkill(
-                        job_id=job.id,
+                        job_id=job_id,
                         skill_id=skills[sk_name].id,
                         importance=random.choice(["required", "required", "preferred"]),
                         confidence=Decimal(str(round(random.uniform(0.7, 1.0), 2))),
                     )
-                    db.add(js)
+                    job_skills.append(js)
+        await db.flush()
+        db.add_all(job_skills)
         await db.flush()
 
         # ── 8. Placement Drives ───────────────────────────

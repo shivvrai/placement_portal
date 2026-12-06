@@ -6,70 +6,81 @@
  */
 
 import { useState, useEffect } from 'react';
-import { studentApi } from '../../api/endpoints';
-
-const MOCK_ALUMNI = [
-  {
-    id: '1', user_name: 'Rajesh Kumar', graduation_year: 2022, department_code: 'CSE',
-    current_company: 'Google', current_designation: 'SDE-2',
-    expertise_areas: ['System Design', 'DSA', 'Python'], bio: 'Passionate about mentoring juniors in tech.',
-    rating: 4.8, total_sessions: 24, is_available_for_mentorship: true, max_mentees: 3,
-    linkedin_url: 'https://linkedin.com/in/rajesh-k',
-  },
-  {
-    id: '2', user_name: 'Priya Sharma', graduation_year: 2021, department_code: 'CSE',
-    current_company: 'Microsoft', current_designation: 'Program Manager',
-    expertise_areas: ['Product Management', 'Agile', 'UX'], bio: 'Helping students transition into PM roles.',
-    rating: 4.9, total_sessions: 31, is_available_for_mentorship: true, max_mentees: 2,
-  },
-  {
-    id: '3', user_name: 'Amit Patel', graduation_year: 2023, department_code: 'ECE',
-    current_company: 'Amazon', current_designation: 'SDE-1',
-    expertise_areas: ['Java', 'AWS', 'Microservices'], bio: 'Recent grad sharing interview tips.',
-    rating: 4.5, total_sessions: 12, is_available_for_mentorship: true, max_mentees: 5,
-  },
-  {
-    id: '4', user_name: 'Sneha Reddy', graduation_year: 2020, department_code: 'IT',
-    current_company: 'Flipkart', current_designation: 'Senior Data Scientist',
-    expertise_areas: ['ML', 'Data Science', 'Statistics'], bio: 'Data science career guidance.',
-    rating: 4.7, total_sessions: 18, is_available_for_mentorship: true, max_mentees: 3,
-  },
-];
-
-const MOCK_CONNECTIONS = [
-  { id: 'c1', alumni_name: 'Rajesh Kumar', alumni_company: 'Google', status: 'active', goals: ['System Design', 'DSA'], created_at: '2025-09-15' },
-  { id: 'c2', alumni_name: 'Sneha Reddy', alumni_company: 'Flipkart', status: 'pending', goals: ['ML', 'Data Science'], created_at: '2025-10-01' },
-];
+import { alumniApi } from '../../api/endpoints';
 
 export default function AlumniMentorship() {
-  const [alumni, setAlumni] = useState(MOCK_ALUMNI);
-  const [connections, setConnections] = useState(MOCK_CONNECTIONS);
+  const [alumni, setAlumni] = useState([]);
+  const [connections, setConnections] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('discover');
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('all');
   const [requestModal, setRequestModal] = useState(null);
   const [requestMessage, setRequestMessage] = useState('');
   const [requestGoals, setRequestGoals] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        setLoading(true);
+        const [dirRes, connRes] = await Promise.allSettled([
+          alumniApi.listAlumni({ per_page: 50 }),
+          alumniApi.getMyMentorships(),
+        ]);
+        if (!active) return;
+        if (dirRes.status === 'fulfilled') {
+          setAlumni(dirRes.value?.data?.data || []);
+        }
+        if (connRes.status === 'fulfilled') {
+          setConnections(Array.isArray(connRes.value?.data) ? connRes.value.data : []);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, []);
 
   const filteredAlumni = alumni.filter(a => {
-    if (search && !a.user_name.toLowerCase().includes(search.toLowerCase()) &&
-        !a.current_company.toLowerCase().includes(search.toLowerCase()) &&
-        !a.expertise_areas.some(e => e.toLowerCase().includes(search.toLowerCase()))) return false;
+    const name = a.user_name || 'Alumni Mentor';
+    const company = a.current_company || '';
+    const areas = Array.isArray(a.expertise_areas) ? a.expertise_areas : [];
+    if (search && !name.toLowerCase().includes(search.toLowerCase()) &&
+        !company.toLowerCase().includes(search.toLowerCase()) &&
+        !areas.some(e => e.toLowerCase().includes(search.toLowerCase()))) return false;
     if (deptFilter !== 'all' && a.department_code !== deptFilter) return false;
     return true;
   });
 
-  const handleRequestMentorship = (alumniItem) => {
-    const newConn = {
-      id: `c${Date.now()}`, alumni_name: alumniItem.user_name,
-      alumni_company: alumniItem.current_company, status: 'pending',
-      goals: requestGoals.split(',').map(g => g.trim()).filter(Boolean),
-      created_at: new Date().toISOString().split('T')[0],
-    };
-    setConnections(prev => [newConn, ...prev]);
-    setRequestModal(null);
-    setRequestMessage('');
-    setRequestGoals('');
+  const handleRequestMentorship = async (alumniItem) => {
+    const goals = requestGoals.split(',').map(g => g.trim()).filter(Boolean);
+    try {
+      setSubmitting(true);
+      const res = await alumniApi.requestMentorship({
+        alumni_id: alumniItem.id,
+        message: requestMessage.trim() || `Hi ${alumniItem.user_name || ''}, I'd appreciate your mentorship!`,
+        goals,
+      });
+      const created = res.data;
+      setConnections(prev => [{
+        id: created.id,
+        alumni_name: created.alumni_name || alumniItem.user_name || 'Mentor',
+        alumni_company: created.alumni_company || alumniItem.current_company,
+        status: created.status || 'pending',
+        goals: created.goals || goals,
+        created_at: (created.created_at || new Date().toISOString()).slice(0, 10),
+      }, ...prev]);
+      setRequestModal(null);
+      setRequestMessage('');
+      setRequestGoals('');
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to send mentorship request.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const renderStars = (rating) => {
@@ -135,7 +146,7 @@ export default function AlumniMentorship() {
                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '0.75rem', lineHeight: 1.4 }}>{a.bio}</p>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.75rem' }}>
-                  {a.expertise_areas.map(skill => (
+                  {(a.expertise_areas || []).map(skill => (
                     <span key={skill} style={{ background: 'rgba(99,102,241,0.12)', color: '#6366f1', padding: '0.15rem 0.5rem', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 500 }}>
                       {skill}
                     </span>
@@ -144,7 +155,7 @@ export default function AlumniMentorship() {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    <span style={{ color: '#f59e0b' }}>{renderStars(a.rating)}</span> {a.rating} · {a.total_sessions} sessions
+                    <span style={{ color: '#f59e0b' }}>{renderStars(a.rating || 0)}</span> {(a.rating ?? 0)} · {(a.total_sessions ?? 0)} sessions
                   </div>
                   <button onClick={() => setRequestModal(a)} style={{
                     padding: '0.45rem 1rem', borderRadius: '8px', border: 'none', cursor: 'pointer',
@@ -172,7 +183,7 @@ export default function AlumniMentorship() {
                 <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>{c.alumni_name}</h3>
                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: '0.25rem 0' }}>{c.alumni_company}</p>
                 <div style={{ display: 'flex', gap: '0.35rem', marginTop: '0.4rem' }}>
-                  {c.goals.map(g => (
+                  {(c.goals || []).map(g => (
                     <span key={g} style={{ background: 'rgba(99,102,241,0.12)', color: '#6366f1', padding: '0.15rem 0.5rem', borderRadius: '6px', fontSize: '0.7rem' }}>{g}</span>
                   ))}
                 </div>
@@ -207,7 +218,7 @@ export default function AlumniMentorship() {
               style={{ width: '100%', padding: '0.6rem 1rem', borderRadius: '8px', border: '1px solid var(--border-primary)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', marginBottom: '1rem' }} />
             <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
               <button onClick={() => setRequestModal(null)} style={{ padding: '0.5rem 1.2rem', borderRadius: '8px', border: '1px solid var(--border-primary)', background: 'transparent', color: 'var(--text-secondary)', cursor: 'pointer' }}>Cancel</button>
-              <button onClick={() => handleRequestMentorship(requestModal)} style={{ padding: '0.5rem 1.2rem', borderRadius: '8px', border: 'none', background: 'var(--accent-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer' }}>Send Request</button>
+              <button disabled={submitting} onClick={() => handleRequestMentorship(requestModal)} style={{ padding: '0.5rem 1.2rem', borderRadius: '8px', border: 'none', background: 'var(--accent-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer' }}>{submitting ? 'Sending...' : 'Send Request'}</button>
             </div>
           </div>
         </div>

@@ -53,15 +53,18 @@ class AccreditationService:
             )
             .where(Application.status == "selected")
         )
-        result = await db.execute(stmt)
-        selected_apps = result.scalars().unique().all()
+        yr_stmt = stmt.where(PlacementDrive.academic_year == academic_year)
+        selected_apps = (await db.execute(yr_stmt)).scalars().unique().all()
+        if not selected_apps:
+            # Fallback to aggregate across all years when no drives match academic_year
+            selected_apps = (await db.execute(stmt)).scalars().unique().all()
 
         # Total graduating students (approximate: all students in DB)
         total_stmt = select(func.count(Student.id))
         total_result = await db.execute(total_stmt)
         total_graduating = total_result.scalar_one() or 0
 
-        placed_count = len(selected_apps)
+        placed_count = len({app.student_id for app in selected_apps})
 
         # CTC stats
         ctc_values = [
@@ -136,8 +139,10 @@ class AccreditationService:
             )
             .where(Application.status == "selected")
         )
-        result = await db.execute(stmt)
-        selected_apps = result.scalars().unique().all()
+        yr_stmt = stmt.where(PlacementDrive.academic_year == academic_year)
+        selected_apps = (await db.execute(yr_stmt)).scalars().unique().all()
+        if not selected_apps:
+            selected_apps = (await db.execute(stmt)).scalars().unique().all()
 
         sector_counts: dict[str, int] = {}
         for app in selected_apps:
@@ -174,24 +179,15 @@ class AccreditationService:
         """
         db = self.db
 
-        enrolled_stmt = (
-            select(func.count(func.distinct(RoadmapTask.roadmap_id)))
-            .where(
-                (RoadmapTask.source == "quiz_remediation")
-                | (func.lower(RoadmapTask.title).like("%remedial%"))
-            )
-        ) if hasattr(RoadmapTask, "source") else select(func.count())
+        remedial_filter = func.lower(RoadmapTask.title).like("%remedial%")
+        if hasattr(RoadmapTask, "source"):
+            remedial_filter = (RoadmapTask.source == "quiz_remediation") | remedial_filter
 
+        enrolled_stmt = select(func.count(func.distinct(RoadmapTask.roadmap_id))).where(remedial_filter)
         completed_stmt = (
             select(func.count(func.distinct(RoadmapTask.roadmap_id)))
-            .where(
-                (
-                    (RoadmapTask.source == "quiz_remediation")
-                    | (func.lower(RoadmapTask.title).like("%remedial%"))
-                )
-                & (RoadmapTask.status == "completed")
-            )
-        ) if hasattr(RoadmapTask, "source") else select(func.count())
+            .where(remedial_filter & (RoadmapTask.status == "completed"))
+        )
 
         try:
             enrolled_result = await db.execute(enrolled_stmt)

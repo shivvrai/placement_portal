@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update
+from sqlalchemy.orm import selectinload
 from fastapi import HTTPException, status
 
 from app.models.alumni import AlumniProfile, MentorshipConnection, MentorshipSession
@@ -30,6 +31,9 @@ def _utcnow():
 # ═══════════════════════════════════════════════════════════════════
 
 async def create_alumni_profile(db: AsyncSession, user_id: uuid.UUID, data: AlumniProfileCreate) -> AlumniProfile:
+    existing = await db.execute(select(AlumniProfile).where(AlumniProfile.user_id == user_id))
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Alumni profile already exists for this user")
     profile = AlumniProfile(
         user_id=user_id,
         graduation_year=data.graduation_year,
@@ -114,11 +118,28 @@ async def request_mentorship(db: AsyncSession, student_id: uuid.UUID, data: Ment
     return connection
 
 
-async def update_mentorship_status(db: AsyncSession, connection_id: uuid.UUID, new_status: str) -> MentorshipConnection:
-    result = await db.execute(select(MentorshipConnection).where(MentorshipConnection.id == connection_id))
+async def update_mentorship_status(
+    db: AsyncSession,
+    connection_id: uuid.UUID,
+    new_status: str,
+    actor_user=None,
+) -> MentorshipConnection:
+    result = await db.execute(
+        select(MentorshipConnection)
+        .options(selectinload(MentorshipConnection.alumni))
+        .where(MentorshipConnection.id == connection_id)
+    )
     conn = result.scalar_one_or_none()
     if not conn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mentorship connection not found")
+    if actor_user is not None:
+        is_staff = getattr(actor_user, "role", None) in ("tpo", "admin")
+        is_mentor = bool(conn.alumni and conn.alumni.user_id == actor_user.id)
+        is_student = conn.student_id == actor_user.id
+        if new_status in ("active", "rejected") and not (is_staff or is_mentor):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only mentor or TPO/Admin can accept or reject mentorship requests")
+        if new_status == "completed" and not (is_staff or is_mentor or is_student):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to update this mentorship")
     conn.status = new_status
     conn.updated_at = _utcnow()
     await db.commit()
@@ -134,10 +155,29 @@ async def list_student_mentorships(db: AsyncSession, student_id: uuid.UUID) -> l
     return list(result.scalars().all())
 
 
-async def create_session(db: AsyncSession, data: MentorshipSessionCreate) -> MentorshipSession:
+async def create_session(db: AsyncSession, data: MentorshipSessionCreate, actor_user=None) -> MentorshipSession:
+    conn_res = await db.execute(
+        select(MentorshipConnection)
+        .options(selectinload(MentorshipConnection.alumni))
+        .where(MentorshipConnection.id == data.connection_id)
+    )
+    conn = conn_res.scalar_one_or_none()
+    if not conn:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mentorship connection not found")
+    if actor_user is not None:
+        is_staff = getattr(actor_user, "role", None) in ("tpo", "admin")
+        is_mentor = bool(conn.alumni and conn.alumni.user_id == actor_user.id)
+        is_student = conn.student_id == actor_user.id
+        if not (is_staff or is_mentor or is_student):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to schedule a session for this mentorship")
+
+    sched_at = data.scheduled_at
+    if sched_at is not None and sched_at.tzinfo is not None:
+        sched_at = sched_at.astimezone(timezone.utc).replace(tzinfo=None)
+
     session = MentorshipSession(
         connection_id=data.connection_id,
-        scheduled_at=data.scheduled_at,
+        scheduled_at=sched_at,
         duration_minutes=data.duration_minutes,
         topic=data.topic,
         meeting_link=data.meeting_link,
@@ -148,14 +188,47 @@ async def create_session(db: AsyncSession, data: MentorshipSessionCreate) -> Men
     return session
 
 
-async def submit_session_feedback(db: AsyncSession, session_id: uuid.UUID, feedback: SessionFeedback) -> MentorshipSession:
-    result = await db.execute(select(MentorshipSession).where(MentorshipSession.id == session_id))
+async def submit_session_feedback(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    feedback: SessionFeedback,
+    student_id: Optional[uuid.UUID] = None,
+) -> MentorshipSession:
+    result = await db.execute(
+        select(MentorshipSession)
+        .options(selectinload(MentorshipSession.connection).selectinload(MentorshipConnection.alumni))
+        .where(MentorshipSession.id == session_id)
+    )
     session = result.scalar_one_or_none()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if student_id is not None and session.connection and session.connection.student_id != student_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to rate this session")
     session.student_rating = feedback.rating
     session.student_feedback = feedback.feedback
     session.status = "completed"
+    await db.flush()
+
+    if session.connection and session.connection.alumni:
+        alumni_id = session.connection.alumni_id
+        rated_res = await db.execute(
+            select(MentorshipSession.student_rating)
+            .join(MentorshipConnection, MentorshipSession.connection_id == MentorshipConnection.id)
+            .where(
+                MentorshipConnection.alumni_id == alumni_id,
+                MentorshipSession.student_rating.is_not(None),
+            )
+        )
+        ratings = [r for r in rated_res.scalars().all() if r is not None]
+        if ratings:
+            session.connection.alumni.rating = round(sum(ratings) / len(ratings), 2)
+        total_cnt = (await db.execute(
+            select(func.count(MentorshipSession.id))
+            .join(MentorshipConnection, MentorshipSession.connection_id == MentorshipConnection.id)
+            .where(MentorshipConnection.alumni_id == alumni_id, MentorshipSession.status == "completed")
+        )).scalar_one() or 0
+        session.connection.alumni.total_sessions = total_cnt
+
     await db.commit()
     await db.refresh(session)
     return session
@@ -253,8 +326,13 @@ async def upvote_resource(db: AsyncSession, resource_id: uuid.UUID) -> PrepResou
 async def update_prep_progress(
     db: AsyncSession, student_id: uuid.UUID, resource_id: uuid.UUID, data: PrepProgressUpdate
 ) -> PrepProgress:
+    resource = await db.get(PrepResource, resource_id)
+    if not resource:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Prep resource not found")
     result = await db.execute(
-        select(PrepProgress).where(
+        select(PrepProgress)
+        .options(selectinload(PrepProgress.resource))
+        .where(
             PrepProgress.student_id == student_id,
             PrepProgress.resource_id == resource_id,
         )
@@ -265,15 +343,21 @@ async def update_prep_progress(
         db.add(progress)
     progress.status = data.status
     progress.progress_pct = data.progress_pct
-    if data.notes:
+    if data.notes is not None:
         progress.notes = data.notes
     if data.status == "completed":
         progress.completed_at = _utcnow()
         progress.progress_pct = 100.0
+    else:
+        progress.completed_at = None
     progress.updated_at = _utcnow()
     await db.commit()
-    await db.refresh(progress)
-    return progress
+    reloaded = await db.execute(
+        select(PrepProgress)
+        .options(selectinload(PrepProgress.resource))
+        .where(PrepProgress.id == progress.id)
+    )
+    return reloaded.scalar_one()
 
 
 async def get_student_prep_progress(db: AsyncSession, student_id: uuid.UUID) -> list[PrepProgress]:
@@ -331,7 +415,12 @@ async def create_survey(db: AsyncSession, data: SurveyCreate, creator_id: uuid.U
         )
         db.add(question)
     await db.flush()
-    return survey
+    reloaded = await db.execute(
+        select(FeedbackSurvey)
+        .options(selectinload(FeedbackSurvey.questions))
+        .where(FeedbackSurvey.id == survey.id)
+    )
+    return reloaded.scalar_one()
 
 
 async def list_surveys(db: AsyncSession, active_only: bool = True) -> list[FeedbackSurvey]:
@@ -354,6 +443,15 @@ async def get_survey(db: AsyncSession, survey_id: uuid.UUID) -> FeedbackSurvey:
 async def submit_survey_response(
     db: AsyncSession, survey_id: uuid.UUID, student_id: Optional[uuid.UUID], data: SurveySubmission
 ) -> SurveyResponseModel:
+    survey = await get_survey(db, survey_id)
+    now = _utcnow()
+    if not survey.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Survey is closed")
+    if survey.starts_at and now < survey.starts_at:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Survey has not opened yet")
+    if survey.ends_at and now > survey.ends_at:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Survey deadline has passed")
+
     # Check for duplicate submission
     if student_id:
         existing = await db.execute(

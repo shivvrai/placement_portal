@@ -157,7 +157,7 @@ export default function Benchmark() {
     );
   }
 
-  const score = readiness?.score || 74;
+  const score = readiness?.total_score ?? readiness?.score ?? 74;
   const color = score >= 80 ? '#22c55e' : score >= 60 ? '#f59e0b' : '#ef4444';
   const label = score >= 80 ? 'Placement Ready 🎯' : score >= 60 ? 'Competitive Standing 📈' : 'Needs Development 🛠️';
 

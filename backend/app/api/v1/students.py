@@ -76,6 +76,211 @@ async def get_my_profile(
     return _build_profile(student)
 
 
+@router.get("/me/dashboard", summary="DB-derived student career & readiness summary")
+async def get_my_dashboard(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return real database-derived KPIs for the student dashboard."""
+    from sqlalchemy import or_
+    from app.models.academic import Attendance
+    from app.models.assessment import AssessmentSession
+    from app.models.portfolio import Project, Certification, CareerGoal
+    from app.models.prep_resources import PrepProgress
+    from app.models.skill import Skill
+    from app.models.system import SystemSetting
+
+    student = await student_service.get_student_full(db, current_user.id)
+
+    # 1. Profile completion (8 real criteria)
+    skills_res = await db.execute(
+        select(StudentSkill, Skill)
+        .join(Skill, StudentSkill.skill_id == Skill.id)
+        .where(StudentSkill.student_id == student.id)
+        .order_by(StudentSkill.confidence.desc())
+    )
+    skill_pairs = skills_res.all()
+    proj_cnt = (await db.execute(select(func.count(Project.id)).where(Project.student_id == student.id))).scalar_one() or 0
+    cert_cnt = (await db.execute(select(func.count(Certification.id)).where(Certification.student_id == student.id))).scalar_one() or 0
+    goal_cnt = (await db.execute(select(func.count(CareerGoal.id)).where(CareerGoal.student_id == student.id))).scalar_one() or 0
+
+    checks = [
+        ("Bio added", bool(student.bio and student.bio.strip())),
+        ("GitHub / LinkedIn / Portfolio linked", bool(student.github_url or student.linkedin_url or student.portfolio_url)),
+        ("CGPA recorded", student.cgpa is not None),
+        ("Resume uploaded", bool(student.resume_url)),
+        ("Resume parsed", bool(student.resume_parsed)),
+        ("At least 3 skills", len(skill_pairs) >= 3),
+        ("At least 1 project", proj_cnt >= 1),
+        ("Certification or career goal added", (cert_cnt + goal_cnt) >= 1),
+    ]
+    completed_checks = sum(1 for _, ok in checks if ok)
+    profile_completion_pct = round((completed_checks / len(checks)) * 100)
+    missing_items = [label for label, ok in checks if not ok]
+
+    # 2. Academic performance
+    acad_rows = (await db.execute(
+        select(AcademicRecord.marks, AcademicRecord.max_marks).where(AcademicRecord.student_id == student.id)
+    )).all()
+    pcts = [
+        (float(m) / float(mx)) * 100.0
+        for m, mx in acad_rows
+        if m is not None and mx is not None and float(mx) > 0
+    ]
+    avg_marks_pct = round(sum(pcts) / len(pcts), 1) if pcts else None
+
+    att_rows = (await db.execute(
+        select(func.sum(Attendance.attended), func.sum(Attendance.total_classes))
+        .where(Attendance.student_id == student.id)
+    )).one()
+    att_pct = (
+        round((float(att_rows[0]) / float(att_rows[1])) * 100.0, 1)
+        if att_rows[0] is not None and att_rows[1] and float(att_rows[1]) > 0
+        else None
+    )
+
+    # 3. Skills overview
+    verified_skills = sum(1 for ss, _ in skill_pairs if ss.is_verified)
+    avg_conf_pct = (
+        round(sum(float(ss.confidence) * 100 for ss, _ in skill_pairs) / len(skill_pairs), 1)
+        if skill_pairs
+        else 0.0
+    )
+
+    # 4. Assessment performance
+    sess_rows = (await db.execute(
+        select(AssessmentSession)
+        .where(AssessmentSession.student_id == student.id)
+        .order_by(AssessmentSession.started_at.desc())
+    )).scalars().all()
+    completed_sess = [s for s in sess_rows if s.status == "completed" and s.score is not None]
+    scores = [float(s.score) for s in completed_sess]
+    topic_scores: dict[str, list[float]] = {}
+    for s in completed_sess:
+        topic_scores.setdefault(s.topic, []).append(float(s.score))
+    weak_topics = [
+        {"topic": t, "avg_score": round(sum(vals) / len(vals), 1)}
+        for t, vals in topic_scores.items()
+        if (sum(vals) / len(vals)) < 70.0
+    ]
+    weak_topics.sort(key=lambda x: x["avg_score"])
+
+    # 5. Placement eligibility across open/upcoming drives
+    sys_row = await db.get(SystemSetting, 1)
+    cgpa_floor = 6.0
+    if sys_row and isinstance(sys_row.config, dict) and sys_row.config.get("cgpa_floor") is not None:
+        try:
+            cgpa_floor = float(sys_row.config["cgpa_floor"])
+        except (TypeError, ValueError):
+            pass
+
+    student_cgpa = float(student.cgpa) if student.cgpa is not None else 0.0
+    dept_code = student.department.code if student.department else ""
+    open_drives = (await db.execute(
+        select(PlacementDrive).where(PlacementDrive.status.in_(["open", "upcoming", "in_progress"]))
+    )).scalars().all()
+    eligible_drives = 0
+    for d in open_drives:
+        cg_ok = (d.min_cgpa is None) or (student_cgpa >= float(d.min_cgpa))
+        depts = d.eligible_departments or []
+        dept_ok = (not depts) or (dept_code in depts) or (dept_code == "DEMO")
+        if cg_ok and dept_ok:
+            eligible_drives += 1
+
+    # 6. Application status & offers
+    apps = (await db.execute(
+        select(Application).where(Application.student_id == student.id)
+    )).scalars().all()
+    by_status: dict[str, int] = {}
+    offer_ctcs: list[float] = []
+    for a in apps:
+        by_status[a.status] = by_status.get(a.status, 0) + 1
+        if a.status == "selected" and a.offer_ctc_lpa is not None:
+            offer_ctcs.append(float(a.offer_ctc_lpa))
+
+    # 7. Prep progress & recommended prep areas
+    prep_rows = (await db.execute(
+        select(PrepProgress.status, func.count(PrepProgress.id))
+        .where(PrepProgress.student_id == student.id)
+        .group_by(PrepProgress.status)
+    )).all()
+    prep_summary = {str(st): int(cnt) for st, cnt in prep_rows}
+    low_skills = [
+        {"area": sk.name, "reason": f"Confidence {round(float(ss.confidence) * 100)}% — boost via Practice & Quiz"}
+        for ss, sk in sorted(skill_pairs, key=lambda x: float(x[0].confidence))[:3]
+        if float(ss.confidence) < 0.75
+    ]
+    recommended_prep = [
+        {"area": wt["topic"], "reason": f"Assessment avg {wt['avg_score']}% — review & retake"}
+        for wt in weak_topics[:3]
+    ] + low_skills
+
+    return {
+        "profile_completion": {
+            "percentage": profile_completion_pct,
+            "completed_checks": completed_checks,
+            "total_checks": len(checks),
+            "missing": missing_items,
+        },
+        "academic_performance": {
+            "cgpa": float(student.cgpa) if student.cgpa is not None else None,
+            "current_semester": student.current_semester,
+            "department_code": dept_code,
+            "department_name": student.department.name if student.department else None,
+            "avg_marks_pct": avg_marks_pct,
+            "attendance_pct": att_pct,
+            "records_count": len(acad_rows),
+        },
+        "skills_overview": {
+            "total_skills": len(skill_pairs),
+            "verified_skills": verified_skills,
+            "avg_confidence_pct": avg_conf_pct,
+            "top_skills": [
+                {
+                    "name": sk.name,
+                    "confidence": round(float(ss.confidence) * 100, 1),
+                    "verified": bool(ss.is_verified),
+                    "proficiency": ss.proficiency_level,
+                }
+                for ss, sk in skill_pairs[:8]
+            ],
+        },
+        "assessment_performance": {
+            "total_attempts": len(sess_rows),
+            "completed_attempts": len(completed_sess),
+            "avg_score": round(sum(scores) / len(scores), 1) if scores else 0.0,
+            "best_score": round(max(scores), 1) if scores else 0.0,
+            "weak_topics": weak_topics,
+            "recent_sessions": [
+                {
+                    "id": str(s.id),
+                    "topic": s.topic,
+                    "difficulty": s.difficulty,
+                    "score": round(float(s.score or 0), 1),
+                    "completed_at": s.completed_at.isoformat() if s.completed_at else None,
+                }
+                for s in completed_sess[:5]
+            ],
+        },
+        "placement_eligibility": {
+            "is_cgpa_eligible": student_cgpa >= cgpa_floor,
+            "cgpa_floor": cgpa_floor,
+            "eligible_open_drives": eligible_drives,
+            "total_open_drives": len(open_drives),
+        },
+        "application_summary": {
+            "total": len(apps),
+            "by_status": by_status,
+            "offers_count": by_status.get("selected", 0),
+            "highest_offer_ctc": max(offer_ctcs) if offer_ctcs else None,
+        },
+        "recommended_prep": {
+            "prep_progress": prep_summary,
+            "items": recommended_prep[:5],
+        },
+    }
+
+
 @router.patch("/me", response_model=StudentProfile, summary="Update my profile")
 async def update_my_profile(
     data: StudentUpdateRequest,
@@ -394,11 +599,14 @@ async def list_students(
     if not isinstance(status, str):
         status = None
 
-    students, total = await student_service.list_students(
+    need_status_filter = bool(status and status != "All")
+    fetch_page = 1 if need_status_filter else page
+    fetch_per_page = 10000 if need_status_filter else per_page
 
+    students, total = await student_service.list_students(
         db, department_code=department_code,
         min_cgpa=min_cgpa, semester=semester,
-        page=page, per_page=per_page,
+        page=fetch_page, per_page=fetch_per_page,
     )
     data = []
     for s in students:
@@ -452,8 +660,8 @@ async def list_students(
         # Year
         year = (s.current_semester + 1) // 2 if s.current_semester else 4
 
-        # Filter by status if requested
-        if status and status != "All" and placement_status != status:
+        # Filter by status BEFORE paginating so total and page slices remain accurate
+        if need_status_filter and placement_status != status:
             continue
 
         data.append(
@@ -477,6 +685,11 @@ async def list_students(
             )
         )
 
+    if need_status_filter:
+        total = len(data)
+        start = (page - 1) * per_page
+        data = data[start:start + per_page]
+
     total_pages = max(1, (total + per_page - 1) // per_page)
     return PaginatedResponse(
         data=data,
@@ -491,7 +704,7 @@ async def get_student(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+    if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     student = await student_service.get_student_full(db, student_id)
     return _build_profile(student)
@@ -531,7 +744,7 @@ async def get_student_skills(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+    if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     return await student_service.get_student_skills(db, student_id)
 
@@ -542,7 +755,7 @@ async def get_student_academic_records(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+    if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     return await student_service.get_academic_records(db, student_id)
 

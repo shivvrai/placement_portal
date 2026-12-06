@@ -57,6 +57,12 @@ export default function AssessmentsList() {
         <Button variant="primary" onClick={() => setShowModal(true)}>
           Take New Assessment
         </Button>
+        <Button variant="secondary" onClick={() => navigate('/student/quiz')}>
+          ⚡ Quiz Center
+        </Button>
+        <Button variant="secondary" onClick={() => navigate('/student/assessments/analytics')}>
+          📈 Analytics
+        </Button>
       </div>
 
       {loading ? (

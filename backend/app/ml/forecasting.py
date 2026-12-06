@@ -32,13 +32,14 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# MLflow import (graceful fallback)
-_mlflow_available = False
-try:
-    import mlflow
-    _mlflow_available = True
-except ImportError:
-    pass
+
+def _get_mlflow():
+    """Lazy-import mlflow so app startup isn't slowed by tracking dependencies."""
+    try:
+        import mlflow
+        return mlflow
+    except ImportError:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -303,32 +304,34 @@ def train_forecaster(
     )
     
     # Log to MLflow
-    if log_to_mlflow and _mlflow_available:
-        try:
-            db_path = os.path.join(os.path.dirname(__file__), "..", "..", "mlflow.db")
-            db_path = os.path.abspath(db_path)
-            mlflow.set_tracking_uri(f"sqlite:///{db_path}")
-            mlflow.set_experiment("CCIP-Demand-Forecasting")
-            
-            with mlflow.start_run(run_name=f"forecast-{skill_name or 'unknown'}"):
-                mlflow.log_params({
-                    "skill_name": skill_name,
-                    "method": method,
-                    "alpha": best_alpha,
-                    "beta": best_beta,
-                    "series_length": len(series),
-                    "validation_window": val_size,
-                    "grid_size": len(search_results),
-                })
-                mlflow.log_metrics({
-                    "best_val_mse": best_mse,
-                    "train_mse": train_mse,
-                    "train_mae": train_mae,
-                    "final_level": final_level,
-                    "final_trend": final_trend,
-                })
-        except Exception as e:
-            logger.debug("MLflow logging skipped for forecaster: %s", e)
+    if log_to_mlflow:
+        mlflow = _get_mlflow()
+        if mlflow is not None:
+            try:
+                db_path = os.path.join(os.path.dirname(__file__), "..", "..", "mlflow.db")
+                db_path = os.path.abspath(db_path)
+                mlflow.set_tracking_uri(f"sqlite:///{db_path}")
+                mlflow.set_experiment("CCIP-Demand-Forecasting")
+
+                with mlflow.start_run(run_name=f"forecast-{skill_name or 'unknown'}"):
+                    mlflow.log_params({
+                        "skill_name": skill_name,
+                        "method": method,
+                        "alpha": best_alpha,
+                        "beta": best_beta,
+                        "series_length": len(series),
+                        "validation_window": val_size,
+                        "grid_size": len(search_results),
+                    })
+                    mlflow.log_metrics({
+                        "best_val_mse": best_mse,
+                        "train_mse": train_mse,
+                        "train_mae": train_mae,
+                        "final_level": final_level,
+                        "final_trend": final_trend,
+                    })
+            except Exception as e:
+                logger.debug("MLflow logging skipped for forecaster: %s", e)
     
     logger.info(
         "Trained %s forecaster for '%s': α=%.2f, β=%.2f, MSE=%.3f (searched %d combos)",

@@ -10,20 +10,10 @@ import {
   LineChart, Line, CartesianGrid, PieChart, Pie, Cell,
 } from 'recharts';
 import { analyticsApi } from '../../api/endpoints';
+import { DashboardSkeleton, ErrorBanner } from '../../components/ui/StateViews';
+import ChartTooltip from '../../components/ui/ChartTooltip';
 
 const DEFAULT_COLORS = ['#6366f1', '#06b6d4', '#f59e0b', '#22c55e', '#ec4899', '#8b5cf6'];
-
-function ChartTooltip({ active, payload, label }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 8, padding: 'var(--space-3) var(--space-4)' }}>
-      <div style={{ fontWeight: 600, marginBottom: 4 }}>{label}</div>
-      {payload.map(p => (
-        <div key={p.name} style={{ color: p.color, fontSize: 'var(--font-size-sm)' }}>{p.name}: {p.value}</div>
-      ))}
-    </div>
-  );
-}
 
 function CustomLabel({ cx, cy, midAngle, innerRadius, outerRadius, value }) {
   const RADIAN = Math.PI / 180;
@@ -38,6 +28,7 @@ function CustomLabel({ cx, cy, midAngle, innerRadius, outerRadius, value }) {
 }
 
 export default function TPOAnalytics() {
+  const [academicYear, setAcademicYear] = useState('2025-26');
   const [stats, setStats] = useState(null);
   const [deptPlacement, setDeptPlacement] = useState([]);
   const [skillDemand, setSkillDemand] = useState([]);
@@ -101,13 +92,13 @@ export default function TPOAnalytics() {
     }
   };
 
-  const fetchAnalytics = async () => {
+  const fetchAnalytics = async (yr = academicYear) => {
     try {
       setLoading(true);
       setError(null);
       const [statsRes, deptRes, skillRes, pkgRes, yoyRes, secRes, trendsRes] = await Promise.all([
-        analyticsApi.getPlacementStats(),
-        analyticsApi.getDeptPlacement(),
+        analyticsApi.getPlacementStats({ academic_year: yr }),
+        analyticsApi.getDeptPlacement({ academic_year: yr }),
         analyticsApi.getSkillDemand(),
         analyticsApi.getPackageDistribution(),
         analyticsApi.getYoYStats(),
@@ -132,8 +123,8 @@ export default function TPOAnalytics() {
 
 
   useEffect(() => {
-    fetchAnalytics();
-  }, []);
+    fetchAnalytics(academicYear);
+  }, [academicYear]);
 
   const deptChartData = deptPlacement.map(d => ({
     dept: d.department_code,
@@ -165,54 +156,49 @@ export default function TPOAnalytics() {
 
   return (
     <div>
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
         <div>
           <h1>Analytics</h1>
           <p>Deep-dive into placement trends, skill demand, and department performance</p>
         </div>
-        <button
-          className="btn btn-secondary"
-          onClick={fetchAnalytics}
-          disabled={loading}
-          style={{ fontSize: 'var(--font-size-xs)' }}
-        >
-          {loading ? 'Refreshing...' : '🔄 Refresh Data'}
-        </button>
-      </div>
-
-      {error && (
-        <div style={{
-          padding: 'var(--space-4)',
-          marginBottom: 'var(--space-6)',
-          background: 'rgba(239, 68, 68, 0.1)',
-          border: '1px solid #ef4444',
-          borderRadius: 'var(--border-radius)',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          color: '#ef4444'
-        }}>
-          <span>{error}</span>
-          <button className="btn btn-primary" onClick={fetchAnalytics} style={{ height: 28, fontSize: 'var(--font-size-xs)' }}>
-            Retry
+        <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'center' }}>
+          <select
+            value={academicYear}
+            onChange={(e) => setAcademicYear(e.target.value)}
+            style={{
+              background: 'var(--bg-secondary)', border: '1px solid var(--border-color)',
+              color: 'var(--text-primary)', borderRadius: 'var(--border-radius-sm)',
+              padding: '6px 12px', fontSize: 'var(--font-size-xs)',
+            }}
+          >
+            <option value="2025-26">AY 2025-26</option>
+            <option value="2026-27">AY 2026-27</option>
+            <option value="all">All Academic Years</option>
+          </select>
+          <button
+            className="btn btn-secondary"
+            onClick={() => fetchAnalytics(academicYear)}
+            disabled={loading}
+            style={{ fontSize: 'var(--font-size-xs)' }}
+          >
+            {loading ? 'Refreshing...' : '🔄 Refresh Data'}
           </button>
         </div>
-      )}
+      </div>
+
+      <ErrorBanner message={error} onRetry={() => fetchAnalytics(academicYear)} />
 
       {loading ? (
-        <div style={{ textAlign: 'center', padding: 'var(--space-12)', color: 'var(--text-muted)' }}>
-          <div style={{ fontSize: '1.5rem', marginBottom: 'var(--space-2)' }}>⏳ Loading live analytics...</div>
-          <p>Running aggregation queries on student records and placement drives...</p>
-        </div>
+        <DashboardSkeleton cards={4} panels={2} />
       ) : (
         <div className="page-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-8)' }}>
 
           {/* KPI row */}
           <div className="stat-grid">
             {[
-              { label: 'Placement Rate', value: stats?.placement_pct ?? '—', unit: '%', icon: '📈' },
+              { label: 'Placement Rate (of Eligible)', value: stats?.placement_pct ?? '—', unit: '%', icon: '📈' },
               { label: 'Avg Package', value: stats?.avg_package ? `₹${stats.avg_package}L` : '—', unit: '', icon: '💰' },
-              { label: 'Median Package', value: stats?.median_package ? `₹${stats.median_package}L` : (stats?.avg_package ? `₹${stats.avg_package}L` : '—'), unit: '', icon: '📊' },
+              { label: 'Median Package', value: stats?.median_package ? `₹${stats.median_package}L` : '—', unit: '', icon: '📊' },
               { label: 'Highest Package', value: stats?.highest_package ? `₹${stats.highest_package}L` : '—', unit: '', icon: '🏆' },
             ].map(s => (
               <div key={s.label} className="stat-card">
@@ -229,7 +215,7 @@ export default function TPOAnalytics() {
           </div>
 
           {/* Dept placement rate + Year-over-year */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-6)' }}>
+          <div className="grid-2">
 
             {/* Dept bar */}
             <div className="card">
@@ -314,7 +300,7 @@ export default function TPOAnalytics() {
           </div>
 
           {/* Package distribution + sector pie */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-6)' }}>
+          <div className="grid-2">
 
             {/* Package histogram */}
             <div className="card">
@@ -343,7 +329,7 @@ export default function TPOAnalytics() {
             <div className="card">
               <div style={{ fontWeight: 600, marginBottom: 'var(--space-4)' }}>Placement by Sector</div>
               {sectorChartData.length > 0 ? (
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 'var(--space-6)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 'var(--space-6)', flexWrap: 'wrap' }}>
                   <PieChart width={180} height={180}>
                     <Pie data={sectorChartData} cx={90} cy={90} outerRadius={80} dataKey="value" labelLine={false} label={<CustomLabel />}>
                       {sectorChartData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
@@ -531,7 +517,7 @@ export default function TPOAnalytics() {
                   NIRF Metric 1A (Placement), 1C (Sector Diversity) &amp; NAAC 1.1.3 (Remediation)
                 </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
                 <select
                   id="nirf-year-select"
                   value={accrYear}
@@ -567,7 +553,7 @@ export default function TPOAnalytics() {
             </div>
 
             {accrLoading ? (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 'var(--space-4)' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-4)' }}>
                 {[0, 1, 2, 3].map(i => (
                   <div key={i} style={{ background: 'var(--bg-tertiary)', borderRadius: 8, height: 80, animation: 'pulse 1.5s infinite' }} />
                 ))}
@@ -575,7 +561,7 @@ export default function TPOAnalytics() {
             ) : accrData ? (
               <>
                 {/* Stat cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 'var(--space-4)', marginBottom: 'var(--space-5)' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--space-4)', marginBottom: 'var(--space-5)' }}>
                   {[
                     { label: 'Placement Rate', value: `${accrData.placement_pct ?? 0}%`, icon: '📈', color: '#22c55e' },
                     { label: 'Median CTC', value: accrData.median_ctc_lpa ? `₹${accrData.median_ctc_lpa}L` : '—', icon: '💰', color: '#6366f1' },

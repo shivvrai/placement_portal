@@ -198,8 +198,9 @@ async def process_exam_upload(
         raise ValueError(f"Upload {upload_id} not found")
 
     try:
-        # Parse the file
-        df = _parse_file(upload.file_path, upload.file_type)
+        # Parse the file without blocking the event loop
+        import asyncio
+        df = await asyncio.to_thread(_parse_file, upload.file_path, upload.file_type)
 
         if df.empty:
             upload.status = "failed"
@@ -221,12 +222,13 @@ async def process_exam_upload(
         if rank_col:
             upload.rank_column = rank_col
 
-        # Load existing students for roll number matching
+        # Load existing students for roll number matching (case-insensitive for PostgreSQL)
         roll_to_student = {}
         if roll_col:
-            roll_values = df[roll_col].dropna().astype(str).str.strip().tolist()
+            roll_values = [r.upper() for r in df[roll_col].dropna().astype(str).str.strip().tolist() if r]
             if roll_values:
-                stmt = select(Student).where(Student.roll_number.in_(roll_values))
+                from sqlalchemy import func as sqfunc
+                stmt = select(Student).where(sqfunc.upper(Student.roll_number).in_(roll_values))
                 result = await db.execute(stmt)
                 for student in result.scalars().all():
                     roll_to_student[student.roll_number.upper()] = student.id
@@ -273,8 +275,11 @@ async def process_exam_upload(
         return upload
 
     except Exception as e:
-        upload.status = "failed"
-        await db.commit()
+        await db.rollback()
+        failed_upload = await db.get(ExamUpload, upload_id)
+        if failed_upload:
+            failed_upload.status = "failed"
+            await db.commit()
         raise
 
 
@@ -415,6 +420,19 @@ async def get_upload_stats(db: AsyncSession, upload_id: uuid.UUID) -> dict:
         "above_average": sum(1 for s in scores if s >= sum(scores) / len(scores)),
         "pass_count": sum(1 for s in scores if s >= 0.4 * max(scores)),  # 40% passing
         "fail_count": sum(1 for s in scores if s < 0.4 * max(scores)),
+        "subject_averages": {
+            col: round(sum(cs) / len(cs), 2)
+            for col in (upload.column_headers or [])
+            if col.lower().strip() not in {(upload.rank_column or "").lower().strip(), "roll_number", "roll number", "roll no", "roll", "student_name", "student name", "name", "section", "department", "dept", "id"}
+            and (cs := [float(r.row_data.get(col)) for r in results if r.row_data.get(col) is not None and str(r.row_data.get(col)).replace(".", "", 1).isdigit()])
+        },
+        "distribution": {
+            ">=90%": sum(1 for s in scores if (s / (max(scores) or 1) * 100) >= 90),
+            "75-89%": sum(1 for s in scores if 75 <= (s / (max(scores) or 1) * 100) < 90),
+            "60-74%": sum(1 for s in scores if 60 <= (s / (max(scores) or 1) * 100) < 75),
+            "40-59%": sum(1 for s in scores if 40 <= (s / (max(scores) or 1) * 100) < 60),
+            "<40%": sum(1 for s in scores if (s / (max(scores) or 1) * 100) < 40),
+        },
     }
 
 

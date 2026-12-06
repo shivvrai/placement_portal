@@ -112,7 +112,7 @@ export default function OfferModal({ driveId, application, onClose, onSuccess })
       };
 
       const res = await placementApi.recordOffer(driveId, application.application_id, payload);
-      onSuccess(res.data || payload);
+      onSuccess({ ...payload, ...(res.data || {}) });
       onClose();
     } catch (err) {
       console.error('Failed to record offer:', err);

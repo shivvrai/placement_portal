@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Any
 from pydantic import BaseModel, Field
 
 
@@ -12,7 +12,7 @@ class AssessmentStartRequest(BaseModel):
 class AssessmentQuestionResponse(BaseModel):
     id: uuid.UUID
     question_text: str
-    options: list[str]
+    options: list[Any]
 
     model_config = {"from_attributes": True}
 
@@ -40,7 +40,7 @@ class AssessmentSubmitRequest(BaseModel):
 class AssessmentResultQuestion(BaseModel):
     id: uuid.UUID
     question_text: str
-    options: list[str]
+    options: list[Any]
     selected_option: Optional[str]
     correct_answer: str
     is_correct: bool
@@ -58,6 +58,8 @@ class AssessmentResultResponse(BaseModel):
     correct: int
     incorrect: int
     percentage: float
+    accuracy: Optional[float] = None
+    weak_subtopics: list[str] = []
     questions: list[AssessmentResultQuestion]
     completed_at: datetime
 

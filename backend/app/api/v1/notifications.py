@@ -109,12 +109,21 @@ async def create_notification(
 @router.get("", summary="Get notifications (paginated)")
 async def get_notifications(
     unread_only: bool = Query(False),
+    is_read: Optional[bool] = Query(None),
+    type: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     current_user: User = Depends(get_current_user),
     service: NotificationService = Depends(get_notification_service),
 ):
-    items, total = await service.get_notifications(current_user.id, unread_only, page, page_size)
+    items, total = await service.get_notifications(
+        current_user.id,
+        unread_only=unread_only,
+        page=page,
+        page_size=page_size,
+        is_read=is_read,
+        notif_type=type,
+    )
     data = []
     for notif in items:
         data.append({
@@ -127,7 +136,19 @@ async def get_notifications(
             "is_read": notif.is_read,
             "created_at": notif.created_at,
         })
-    return {"data": data, "total": total, "page": page, "page_size": page_size}
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    return {
+        "data": data,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "meta": {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "total_pages": total_pages,
+        },
+    }
 
 
 @router.get("/mine", response_model=NotificationListResponse, summary="Get my notifications")

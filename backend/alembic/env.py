@@ -16,8 +16,8 @@ from app.core.config import get_settings
 config = context.config
 settings = get_settings()
 
-# Override sqlalchemy.url with env-based config
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# Override sqlalchemy.url with env-based config (escape '%' for ConfigParser)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 if config.config_file_name is not None:
     pass

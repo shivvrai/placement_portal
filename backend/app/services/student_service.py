@@ -164,6 +164,7 @@ async def update_skill_confidence(
     result = await db.execute(
         select(StudentSkill)
         .where(StudentSkill.student_id == student_id, StudentSkill.skill_id == skill_id)
+        .limit(1)
     )
     student_skill = result.scalar_one_or_none()
     
@@ -176,14 +177,16 @@ async def update_skill_confidence(
             new_confidence = (old_confidence * 0.9) + (normalized_score * 0.1)
             
         student_skill.confidence = round(new_confidence, 2)
-        student_skill.last_updated = datetime.now(timezone.utc)
+        student_skill.last_updated = datetime.now(timezone.utc).replace(tzinfo=None)
     else:
-        db.add(StudentSkill(
+        student_skill = StudentSkill(
             student_id=student_id,
             skill_id=skill_id,
             confidence=round(normalized_score, 2),
-            source=source
-        ))
+            source=source,
+            last_updated=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+        db.add(student_skill)
     
     return student_skill
 
@@ -220,7 +223,7 @@ async def add_student_skill(
                 name=clean_name.title(),
                 normalized_name=normalised,
                 category=category,
-                created_at=datetime.now(timezone.utc),
+                created_at=datetime.now(timezone.utc).replace(tzinfo=None),
             )
             db.add(skill)
             await db.flush()
@@ -245,7 +248,7 @@ async def add_student_skill(
     if student_skill:
         student_skill.confidence = round(confidence_val, 2)
         student_skill.proficiency_level = data.proficiency_level
-        student_skill.last_updated = datetime.now(timezone.utc)
+        student_skill.last_updated = datetime.now(timezone.utc).replace(tzinfo=None)
     else:
         student_skill = StudentSkill(
             student_id=student_id,
@@ -253,7 +256,7 @@ async def add_student_skill(
             confidence=round(confidence_val, 2),
             source="manual",
             proficiency_level=data.proficiency_level,
-            last_updated=datetime.now(timezone.utc),
+            last_updated=datetime.now(timezone.utc).replace(tzinfo=None),
         )
         db.add(student_skill)
         await db.flush()
@@ -683,6 +686,7 @@ async def upsert_student_career_goal(
         select(CareerGoal)
         .where(CareerGoal.student_id == student_id, CareerGoal.is_active == True)
         .order_by(CareerGoal.priority.asc())
+        .limit(1)
     )
     goal = res.scalar_one_or_none()
     if not goal:
@@ -738,7 +742,7 @@ async def bulk_confirm_skills(
 
     confirmed_skills: list[StudentSkill] = []
     source = data.source or "resume_verified"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     for skill_name in data.skills:
         clean_name = skill_name.strip()

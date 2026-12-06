@@ -8,21 +8,31 @@ from pydantic import BaseModel
 class PlacementStatsResponse(BaseModel):
     academic_year: str
     total_students: int
+    eligible_students: int = 0
     registered: int
+    registered_students: int = 0
     placed: int
+    selected_candidates: int = 0
     placement_pct: float
+    overall_placement_pct: float = 0.0
     avg_package: Optional[float] = None
     median_package: Optional[float] = None
     highest_package: Optional[float] = None
     companies_visited: int
+    active_drives: int = 0
+    total_applications: int = 0
+    shortlisted_candidates: int = 0
     offers_released: int
+    application_status_breakdown: dict[str, int] = {}
 
 
 class DeptPlacementRow(BaseModel):
     department_code: str
     department_name: str
     total: int
+    eligible: int = 0
     placed: int
+    offers: int = 0
     placement_pct: float
     avg_package: Optional[float] = None
 
@@ -31,6 +41,7 @@ class MonthlyTrendRow(BaseModel):
     month: str
     placed: int
     offers: int
+    applications: int = 0
 
 
 class RecruiterRow(BaseModel):
@@ -38,7 +49,9 @@ class RecruiterRow(BaseModel):
     company: Optional[str] = None
     sector: Optional[str] = None
     offers: int
+    unique_hires: int = 0
     avg_ctc: Optional[float] = None
+    max_ctc: Optional[float] = None
 
 
 class PackageBandRow(BaseModel):

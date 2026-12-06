@@ -70,6 +70,15 @@ async def application_timeline(
     current_user: User = Depends(_student_or_tpo),
     db: AsyncSession = Depends(get_db),
 ):
+    from fastapi import HTTPException, status as http_status
+    from sqlalchemy import select
+    from app.models.placement import Application
+    app_res = await db.execute(select(Application).where(Application.id == application_id))
+    app = app_res.scalar_one_or_none()
+    if not app:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Application not found")
+    if current_user.role == "student" and app.student_id != current_user.id:
+        raise HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail="Not authorized to view another student's application timeline")
     events = await svc.get_application_timeline(db, application_id)
     return [TimelineEventResponse(
         id=e.id, application_id=e.application_id,
@@ -206,7 +215,8 @@ async def shared_docs(
         expiry_date=d.expiry_date, is_shared_with_tpo=d.is_shared_with_tpo,
         created_at=d.created_at,
     ) for d in docs]
+    total_pages = max(1, (total + per_page - 1) // per_page)
     return PaginatedResponse(
         data=[i.model_dump() for i in items],
-        pagination=PaginationMeta(page=page, per_page=per_page, total=total),
+        pagination=PaginationMeta(page=page, per_page=per_page, total=total, total_pages=total_pages),
     )

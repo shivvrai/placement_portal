@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+tests/
+*.db
+*.sqlite
+*.sqlite3
+mlruns/
+mlartifacts/
+uploads/
+.pytest_cache/
+.coverage
+htmlcov/
+

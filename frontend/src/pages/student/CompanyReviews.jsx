@@ -109,15 +109,18 @@ export default function CompanyReviews() {
     try {
       setLoading(true);
       const [revRes, insRes] = await Promise.allSettled([
-        companyReviewsApi.getReviews({ page: 1, page_size: 50 }),
+        companyReviewsApi.getReviews({ page: 1, per_page: 50 }),
         companyReviewsApi.getInsights(),
       ]);
 
       if (revRes.status === 'fulfilled' && revRes.value?.data?.data?.length) {
         setReviews(revRes.value.data.data);
       }
-      if (insRes.status === 'fulfilled' && Array.isArray(insRes.value?.data)) {
-        setInsights(insRes.value.data);
+      if (insRes.status === 'fulfilled') {
+        const insightList = insRes.value?.data?.data || (Array.isArray(insRes.value?.data) ? insRes.value.data : []);
+        if (insightList.length) {
+          setInsights(insightList);
+        }
       }
     } catch {
       // Keep fallbacks
@@ -438,15 +441,15 @@ export default function CompanyReviews() {
                   )}
 
                   {/* Advice & Upvote Footer */}
-                  {r.advice_to_juniors && (
+                  {(r.advice_to_juniors || r.advice) && (
                     <div style={{ fontSize: '0.85rem', margin: '0.5rem 0', color: 'var(--text-secondary)' }}>
-                      💡 <strong>Advice to Juniors:</strong> {r.advice_to_juniors}
+                      💡 <strong>Advice to Juniors:</strong> {r.advice_to_juniors || r.advice}
                     </div>
                   )}
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-primary)' }}>
                     <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                      🔒 Anonymous Verified Student · {r.created_at?.slice(0, 10)}
+                      {r.is_anonymous ? '🔒 Anonymous Verified Student' : `🎓 ${r.student_name || 'Verified Student'}`} · {r.created_at?.slice(0, 10)}
                     </span>
                     <button
                       onClick={() => handleUpvote(r.id)}
@@ -511,9 +514,13 @@ export default function CompanyReviews() {
                 </div>
               </div>
 
-              {item.salary_range && (
+              {(item.salary_range || item.avg_package_lpa || item.min_package_lpa || item.max_package_lpa) && (
                 <div style={{ fontSize: '0.85rem', marginBottom: '0.75rem', color: 'var(--text-secondary)' }}>
-                  💼 <strong>Salary Range:</strong> {item.salary_range}
+                  💼 <strong>Salary Range:</strong>{' '}
+                  {item.salary_range ||
+                    (item.min_package_lpa && item.max_package_lpa
+                      ? `₹${item.min_package_lpa}–${item.max_package_lpa} LPA (Avg ₹${item.avg_package_lpa || item.min_package_lpa} LPA)`
+                      : `Avg ₹${item.avg_package_lpa || item.max_package_lpa || item.min_package_lpa} LPA`)}
                 </div>
               )}
 

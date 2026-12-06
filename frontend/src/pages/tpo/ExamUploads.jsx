@@ -303,6 +303,40 @@ function DetailModal({ upload, onClose }) {
           </div>
         )}
 
+        {/* Subject Averages & Distribution */}
+        {stats && ((stats.subject_averages && Object.keys(stats.subject_averages).length > 0) || (stats.distribution && Object.keys(stats.distribution).length > 0)) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, margin: '14px 0', padding: '12px 16px', background: 'var(--bg-tertiary)', borderRadius: 10, border: '1px solid var(--border-color)' }}>
+            {stats.subject_averages && Object.keys(stats.subject_averages).length > 0 && (
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: 6, letterSpacing: 0.5 }}>
+                  📚 Subject Averages
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {Object.entries(stats.subject_averages).map(([subj, avg]) => (
+                    <span key={subj} style={{ background: 'rgba(99,102,241,0.12)', color: 'var(--accent-primary)', padding: '4px 10px', borderRadius: 6, fontSize: 13, fontWeight: 600 }}>
+                      {subj}: <strong>{avg}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {stats.distribution && (
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: 6, letterSpacing: 0.5 }}>
+                  📊 Score Distribution
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {Object.entries(stats.distribution).map(([bracket, count]) => (
+                    <span key={bracket} style={{ background: count > 0 ? 'rgba(16,185,129,0.12)' : 'rgba(100,116,139,0.1)', color: count > 0 ? '#10b981' : 'var(--text-muted)', padding: '4px 10px', borderRadius: 6, fontSize: 12, fontWeight: 500 }}>
+                      {bracket}: <strong>{count} students</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Search */}
         <div style={{ marginBottom: 12 }}>
           <input

@@ -30,6 +30,7 @@ export const authApi = {
   register: (data) => api.post('/auth/register', data),
   refresh: (token) => api.post('/auth/refresh', { refresh_token: token }),
   me: () => api.get('/auth/me'),
+  resetPassword: (token, newPassword) => api.post('/auth/reset-password', { token, new_password: newPassword }),
 };
 
 // ─── Student Profile ──────────────────────────────────────────────
@@ -91,6 +92,7 @@ export const studentApi = {
 
   // Legacy endpoints for backward compatibility (still work but require student ID)
   // Deprecated: prefer using the /me endpoints above
+  getMyDashboard: () => api.get('/students/me/dashboard'),
   getProfile: (id) => mockOr('student_profile.json', () => (id ? api.get(`/students/${id}`) : api.get('/students/me'))),
   updateProfile: (id, data) => (data ? api.patch(`/students/${id}`, data) : api.patch('/students/me', id)),
   getSkills: (id) => mockOr('student_skills.json', () => (id ? api.get(`/students/${id}/skills`) : api.get('/students/me/skills'))),
@@ -102,7 +104,6 @@ export const studentApi = {
     return api.delete(`/students/me/skills/${encodeURIComponent(skillId)}`);
   },
   getAcademicRecords: (id) => mockOr('academic_records.json', () => (id ? api.get(`/students/${id}/academic-records`) : api.get('/students/me/academic-records'))),
-  getAttendance: (id) => mockOr('attendance.json', () => (id ? api.get(`/students/${id}/attendance`) : api.get('/students/me/attendance'))),
   uploadResume: (idOrFile, file) => {
     const fileObj = (idOrFile instanceof File || idOrFile instanceof Blob) ? idOrFile : file;
     if (USE_MOCKS) {
@@ -194,9 +195,7 @@ export const intelligenceApi = {
   getRoadmap: (studentId) =>
     mockOr('roadmap.json', () => studentId ? api.get(`/roadmap/students/${studentId}`) : api.get('/roadmap/me')),
   generateRoadmap: (roleOrId, targetRole) =>
-    targetRole
-      ? api.post(`/roadmap/students/${roleOrId}/generate`, { target_role: targetRole })
-      : api.post('/roadmap/me/generate', { target_role: roleOrId }),
+    api.post('/roadmap/me/generate', { target_role: targetRole || roleOrId }),
   updateTask: (taskId, status) =>
     api.patch(`/roadmap/tasks/${taskId}`, { status }),
   injectRemedialTask: (payload) =>
@@ -252,8 +251,8 @@ export const analyticsApi = {
     mockOr('curriculum_gaps.json', () => api.get(`/analytics/curriculum-gaps/${deptCode}`)),
   getDepartmentOverview: (deptCode) =>
     mockOr('dept_overview.json', () => api.get(`/analytics/departments/${deptCode}`)),
-  getDeptPlacement: () =>
-    mockOr('dept_placement.json', () => api.get('/analytics/placement/departments')),
+  getDeptPlacement: (params) =>
+    mockOr('dept_placement.json', () => api.get('/analytics/placement/departments', { params })),
   getTopRecruiters: (params) =>
     mockOr('top_recruiters.json', () => api.get('/analytics/top-recruiters', { params })),
   getPlacementTrends: (params) =>
@@ -334,6 +333,7 @@ export const tpoApi = {
 export const assessmentsApi = {
   getSkills: () => api.get('/assessments/skills'),
   start: (topic, difficulty) => api.post('/assessments/start', { topic, difficulty }),
+  getSession: (sessionId) => api.get(`/assessments/${sessionId}`),
   submit: (sessionId, answers) => api.post(`/assessments/${sessionId}/submit`, { answers }),
   getHistory: () => api.get('/assessments/history'),
   // V2: Quiz center features
@@ -469,4 +469,37 @@ export const adminApi = {
       params: { default_password: defaultPassword, conflict_strategy: conflictStrategy },
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
+};
+
+// ─── Alumni Mentorship & Prep Hub ───────────────────────────────────
+export const alumniApi = {
+  listAlumni: (params) => api.get('/alumni', { params }),
+  getMyMentorships: () => api.get('/alumni/mentorship/mine'),
+  requestMentorship: (data) => api.post('/alumni/mentorship', data),
+  updateMentorshipStatus: (connectionId, newStatus) =>
+    api.patch(`/alumni/mentorship/${connectionId}`, null, { params: { new_status: newStatus } }),
+  createSession: (data) => api.post('/alumni/sessions', data),
+  rateSession: (sessionId, data) => api.post(`/alumni/sessions/${sessionId}/feedback`, data),
+};
+
+export const prepApi = {
+  listResources: (params) => api.get('/prep/resources', { params }),
+  getResource: (id) => api.get(`/prep/resources/${id}`),
+  createResource: (data) => api.post('/prep/resources', data),
+  upvoteResource: (id) => api.post(`/prep/resources/${id}/upvote`),
+  updateProgress: (resourceId, data) => api.post(`/prep/progress/${resourceId}`, data),
+  getMyProgress: () => api.get('/prep/progress/mine'),
+  listCollections: () => api.get('/prep/collections'),
+  createCollection: (data) => api.post('/prep/collections', data),
+};
+
+export const prepResourcesApi = {
+  getResources: (params) => prepApi.listResources(params),
+  getResource: (id) => prepApi.getResource(id),
+  createResource: (data) => prepApi.createResource(data),
+  upvoteResource: (id) => prepApi.upvoteResource(id),
+  getCollections: () => prepApi.listCollections(),
+  createCollection: (data) => prepApi.createCollection(data),
+  updateProgress: (id, data) => prepApi.updateProgress(id, data),
+  getMyProgress: () => prepApi.getMyProgress(),
 };

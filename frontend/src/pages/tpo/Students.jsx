@@ -34,16 +34,16 @@ function downloadBlob(blob, filename) {
 export default function TPOStudents() {
   const [activeTab, setActiveTab] = useState('builder'); // 'builder' | 'cohorts'
 
-  // Query Builder Filter State
-  const [minCGPA, setMinCGPA] = useState(7.5);
+  // Query Builder Filter State (broad default shows full pool immediately)
+  const [minCGPA, setMinCGPA] = useState(0);
   const [maxCGPA, setMaxCGPA] = useState(10.0);
-  const [maxBacklogs, setMaxBacklogs] = useState(0);
-  const [selectedBranches, setSelectedBranches] = useState(['CS', 'IT']);
-  const [gradYear, setGradYear] = useState(2026);
+  const [maxBacklogs, setMaxBacklogs] = useState('');
+  const [selectedBranches, setSelectedBranches] = useState([]);
+  const [gradYear, setGradYear] = useState('');
   const [placementStatus, setPlacementStatus] = useState('any'); // 'any' | 'unplaced' | 'placed'
-  const [mustHaveSkills, setMustHaveSkills] = useState(['Docker', 'Python']);
+  const [mustHaveSkills, setMustHaveSkills] = useState([]);
   const [mustSkillInput, setMustSkillInput] = useState('');
-  const [anyOfSkills, setAnyOfSkills] = useState(['Kubernetes']);
+  const [anyOfSkills, setAnyOfSkills] = useState([]);
   const [anySkillInput, setAnySkillInput] = useState('');
 
   // Results State
@@ -98,18 +98,23 @@ export default function TPOStudents() {
       setStudents(data.students || []);
       setTotalStudents(data.total || 0);
       setPage(data.page || targetPage);
-    } catch (err) {
-      console.error('Talent query failed:', err);
-      // Fallback to general getStudents if query endpoint fails
-      try {
-        const fbRes = await tpoApi.getStudents({ page: targetPage, per_page: pageSize });
-        const list = fbRes.data?.data || fbRes.data || [];
-        setStudents(list);
-        setTotalStudents(fbRes.data?.meta?.total || list.length);
-      } catch (fbErr) {
-        setError('Failed to query students from database.');
-      }
-    } finally {
+      } catch (err) {
+        console.error('Talent query failed:', err);
+        // Fallback to general getStudents if query endpoint fails
+        try {
+          const fbRes = await tpoApi.getStudents({ page: targetPage, per_page: pageSize });
+          const rawList = fbRes.data?.data || fbRes.data || [];
+          const normalized = rawList.map(s => ({
+            ...s,
+            department: s.department || s.department_code || '',
+            skills: Array.isArray(s.skills) ? s.skills : [],
+          }));
+          setStudents(normalized);
+          setTotalStudents(fbRes.data?.meta?.total || normalized.length);
+        } catch (fbErr) {
+          setError('Failed to query students from database.');
+        }
+      } finally {
       setLoading(false);
     }
   }, [minCGPA, maxCGPA, maxBacklogs, selectedBranches, gradYear, placementStatus, mustHaveSkills, anyOfSkills, pageSize]);
@@ -130,8 +135,9 @@ export default function TPOStudents() {
   // Load active drives for invite dropdown
   const fetchDrives = useCallback(async () => {
     try {
-      const res = await placementApi.getDrives({ status: 'upcoming' });
-      const list = res.data?.data || res.data || [];
+      const res = await placementApi.getDrives({});
+      const allDrives = res.data?.data || res.data || [];
+      const list = allDrives.filter(d => ['upcoming', 'open', 'in_progress'].includes(d.status));
       setDrives(list);
       if (list.length > 0) setSelectedDriveId(list[0].id);
     } catch (err) {
@@ -179,9 +185,9 @@ export default function TPOStudents() {
   const resetFilters = () => {
     setMinCGPA(0);
     setMaxCGPA(10.0);
-    setMaxBacklogs(0);
-    setSelectedBranches(['CS', 'IT', 'ECE', 'ME', 'EEE']);
-    setGradYear(2026);
+    setMaxBacklogs('');
+    setSelectedBranches([]);
+    setGradYear('');
     setPlacementStatus('any');
     setMustHaveSkills([]);
     setAnyOfSkills([]);
@@ -365,7 +371,7 @@ export default function TPOStudents() {
       <div className="page-body">
         {/* ─── TAB 1: COHORT BUILDER ─────────────────────────────────── */}
         {activeTab === 'builder' && (
-          <div style={{ display: 'grid', gridTemplateColumns: filterPanelOpen ? '320px 1fr' : '1fr', gap: 'var(--space-6)', alignItems: 'start' }}>
+          <div className={`cohort-builder-grid ${filterPanelOpen ? 'has-filters' : ''}`}>
             
             {/* Filter Panel (Left) */}
             {filterPanelOpen && (
@@ -565,8 +571,8 @@ export default function TPOStudents() {
             )}
 
             {/* Results Area (Right) */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
                   {!filterPanelOpen && (
                     <button className="btn btn-secondary" onClick={() => setFilterPanelOpen(true)} style={{ height: 34, fontSize: 'var(--font-size-xs)' }}>

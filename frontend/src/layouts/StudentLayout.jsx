@@ -20,10 +20,12 @@ const STUDENT_NAV = [
     items: [
       { path: '/student/matches', icon: '🎯', label: 'Job Matches' },
       { path: '/student/skill-gap', icon: '📊', label: 'Skill Gap' },
-      // { path: '/student/roadmap', icon: '🗺️', label: 'Career Roadmap' }, // Commented out
+      { path: '/student/roadmap', icon: '🗺️', label: 'Career Roadmap' },
       { path: '/student/assessments', icon: '📝', label: 'Assessments' },
+      { path: '/student/quiz', icon: '⚡', label: 'Quiz Center' },
+      { path: '/student/assessments/analytics', icon: '📈', label: 'Assessment Analytics' },
       { path: '/student/exam-results', icon: '🎓', label: 'Exam Results' },
-      // { path: '/student/skill-trends', icon: '📈', label: 'Skill Trends' }, // Commented out
+      { path: '/student/skill-trends', icon: '📈', label: 'Skill Trends' },
       { path: '/student/benchmark', icon: '🏆', label: 'Peer Benchmark' },
     ],
   },
@@ -51,18 +53,8 @@ export default function StudentLayout() {
     <div className="layout">
       <AppSidebar logo="CCIP" subtitle="Student Portal" navItems={STUDENT_NAV} />
       <main className="main-content">
-        <header
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            alignItems: 'center',
-            padding: '10px 28px',
-            borderBottom: '1px solid var(--border-color)',
-            background: 'var(--bg-secondary)',
-            height: 'var(--header-height)',
-            transition: 'background-color 0.3s ease, border-color 0.3s ease',
-          }}
-        >
+        <header className="portal-topbar">
+          <span className="badge badge-primary">Student Portal</span>
           <NotificationBell />
         </header>
         <Outlet />

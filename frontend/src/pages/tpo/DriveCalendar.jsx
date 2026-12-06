@@ -1,4 +1,4 @@
-﻿/**
+/**
  * DriveCalendar - Monthly & Weekly calendar view for placement drives.
  * Features: Drive pills, conflict alerts, reschedule modal, week view toggle.
  * Route: /tpo/calendar
@@ -90,7 +90,10 @@ export default function DriveCalendar() {
   }, [weekOffset]);
 
   const drivesForDate = (dateObj) => {
-    const dateStr = dateObj.toISOString().split('T')[0];
+    const year = dateObj.getFullYear();
+    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const day = String(dateObj.getDate()).padStart(2, '0');
+    const dateStr = `${year}-${month}-${day}`;
     return drives.filter(d => d.drive_date === dateStr);
   };
 

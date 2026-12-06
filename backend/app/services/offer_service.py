@@ -1,4 +1,4 @@
-﻿"""
+"""
 Offer Service - Manage offer letter upload, download, accept/decline.
 """
 
@@ -50,14 +50,6 @@ class OfferService:
         if len(contents) > MAX_FILE_SIZE:
             raise HTTPException(status_code=400, detail="File exceeds 5MB limit")
 
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"{application_id}.pdf"
-        file_path = UPLOAD_DIR / filename
-        with open(file_path, "wb") as f:
-            f.write(contents)
-
-        relative_path = f"/uploads/offer_letters/{filename}"
-
         result = await db.execute(
             select(Application)
             .options(
@@ -68,6 +60,14 @@ class OfferService:
         app = result.scalar_one_or_none()
         if not app:
             raise HTTPException(status_code=404, detail="Application not found")
+
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        filename = f"{application_id}.pdf"
+        file_path = UPLOAD_DIR / filename
+        with open(file_path, "wb") as f:
+            f.write(contents)
+
+        relative_path = f"/uploads/offer_letters/{filename}"
 
         app.offer_letter_url = relative_path
         app.offer_letter_uploaded_at = utcnow()

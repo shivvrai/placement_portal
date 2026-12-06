@@ -38,12 +38,10 @@ async def create_review(
     db: AsyncSession = Depends(get_db),
 ):
     review = await svc.create_company_review(db, current_user.id, data)
-    student_name = None
-    if not review.is_anonymous and review.student and review.student.user:
-        student_name = f"{review.student.user.first_name} {review.student.user.last_name}"
+    student_name = "Anonymous" if review.is_anonymous else f"{current_user.first_name} {current_user.last_name}"
     return CompanyReviewResponse(
         id=review.id,
-        student_name=student_name if not review.is_anonymous else "Anonymous",
+        student_name=student_name,
         company_name=review.company_name,
         role=review.role,
         review_type=review.review_type,
@@ -62,6 +60,7 @@ async def create_review(
         pros=review.pros,
         cons=review.cons,
         advice=review.advice,
+        advice_to_juniors=review.advice,
         interview_process=review.interview_process,
         salary_range=review.salary_range,
         is_anonymous=review.is_anonymous,
@@ -109,6 +108,7 @@ async def list_reviews(
             pros=r.pros,
             cons=r.cons,
             advice=r.advice,
+            advice_to_juniors=r.advice,
             interview_process=r.interview_process,
             salary_range=r.salary_range,
             is_anonymous=r.is_anonymous,
@@ -118,9 +118,10 @@ async def list_reviews(
         )
         for r in reviews
     ]
+    total_pages = max(1, (total + per_page - 1) // per_page)
     return PaginatedResponse(
         data=[i.model_dump() for i in items],
-        pagination=PaginationMeta(page=page, per_page=per_page, total=total),
+        pagination=PaginationMeta(page=page, per_page=per_page, total=total, total_pages=total_pages),
     )
 
 
@@ -163,9 +164,10 @@ async def list_insights(
         )
         for ci in insights
     ]
+    total_pages = max(1, (total + per_page - 1) // per_page)
     return PaginatedResponse(
         data=[i.model_dump() for i in items],
-        pagination=PaginationMeta(page=page, per_page=per_page, total=total),
+        pagination=PaginationMeta(page=page, per_page=per_page, total=total, total_pages=total_pages),
     )
 
 

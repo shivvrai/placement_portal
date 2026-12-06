@@ -62,5 +62,9 @@ async def get_my_applications(
             offer_joining_date=app.offer_joining_date,
             offer_reference_number=app.offer_reference_number,
             offer_recorded_at=app.offer_recorded_at,
+            offer_letter_url=app.offer_letter_url,
+            offer_letter_status=app.offer_letter_status,
+            offer_joining_confirmed=app.offer_joining_confirmed,
+            offer_joining_date_confirmed=app.offer_joining_date_confirmed,
         ))
     return result

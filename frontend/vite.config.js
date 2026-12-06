@@ -8,7 +8,6 @@ export default defineConfig({
     port: 5173,
     host: true,
     proxy: {
-      // Proxy /api to backend in dev mode (when not using mocks)
       '/api': {
         target: 'http://localhost:8000',
         changeOrigin: true,
@@ -16,17 +15,15 @@ export default defineConfig({
     },
   },
   define: {
-    // Make env variables available to browser code
     __APP_VERSION__: JSON.stringify(process.env.npm_package_version),
   },
   build: {
-    // Prevent browser DevTools from exposing raw source code in production
     sourcemap: false,
+    chunkSizeWarningLimit: 500,
     rollupOptions: {
       output: {
-        // Obfuscate chunk names from revealing exact source file paths
-        chunkFileNames: 'assets/[hash].js',
-        entryFileNames: 'assets/[hash].js',
+        chunkFileNames: 'assets/[name]-[hash].js',
+        entryFileNames: 'assets/[name]-[hash].js',
         assetFileNames: 'assets/[hash].[ext]',
       },
     },

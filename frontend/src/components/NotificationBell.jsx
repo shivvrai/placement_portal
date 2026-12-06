@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 
 function formatTimeAgo(isoString) {
   if (!isoString) return '';
@@ -23,6 +24,7 @@ function formatTimeAgo(isoString) {
 }
 
 export default function NotificationBell() {
+  const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -387,7 +389,14 @@ export default function NotificationBell() {
           <div
             onClick={() => {
               setIsOpen(false);
-              navigate('/student/notifications');
+              const notifRouteMap = {
+                admin: '/admin/notifications',
+                tpo: '/tpo/notifications',
+                faculty: '/faculty/notifications',
+                hod: '/faculty/notifications',
+                recruiter: '/recruiter/notifications',
+              };
+              navigate(notifRouteMap[user?.role] || '/student/notifications');
             }}
             style={{
               padding: '10px',

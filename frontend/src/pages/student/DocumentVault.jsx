@@ -5,7 +5,8 @@
  * Sprint 3 — Anjula
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { trackerVaultApi } from '../../api/endpoints';
 
 const DOC_TYPES = [
   { key: 'all', label: 'All Documents', icon: '📁' },
@@ -17,14 +18,6 @@ const DOC_TYPES = [
   { key: 'recommendation', label: 'Recommendations', icon: '✉️' },
 ];
 
-const MOCK_DOCS = [
-  { id: '1', document_type: 'offer_letter', title: 'TCS Offer Letter', file_name: 'tcs_offer_letter.pdf', file_size_bytes: 256000, mime_type: 'application/pdf', is_verified: true, is_shared_with_tpo: true, tags: ['TCS', '2025'], created_at: '2025-09-25' },
-  { id: '2', document_type: 'certificate', title: 'AWS Cloud Practitioner', file_name: 'aws_cert.pdf', file_size_bytes: 189000, mime_type: 'application/pdf', is_verified: true, is_shared_with_tpo: false, tags: ['AWS', 'Cloud'], created_at: '2025-08-10' },
-  { id: '3', document_type: 'transcript', title: 'Semester 6 Marksheet', file_name: 'sem6_marksheet.pdf', file_size_bytes: 312000, mime_type: 'application/pdf', is_verified: false, is_shared_with_tpo: true, tags: ['Academic', 'Sem-6'], created_at: '2025-07-15' },
-  { id: '4', document_type: 'id_proof', title: 'Aadhaar Card', file_name: 'aadhaar.pdf', file_size_bytes: 145000, mime_type: 'application/pdf', is_verified: true, is_shared_with_tpo: false, tags: ['ID', 'Government'], created_at: '2025-06-01' },
-  { id: '5', document_type: 'resume', title: 'Latest Resume (Oct 2025)', file_name: 'resume_oct25.pdf', file_size_bytes: 98000, mime_type: 'application/pdf', is_verified: false, is_shared_with_tpo: true, tags: ['Resume', 'Latest'], created_at: '2025-10-01' },
-];
-
 function formatFileSize(bytes) {
   if (!bytes) return '—';
   if (bytes < 1024) return `${bytes} B`;
@@ -33,45 +26,90 @@ function formatFileSize(bytes) {
 }
 
 export default function DocumentVault() {
-  const [documents, setDocuments] = useState(MOCK_DOCS);
+  const fileInputRef = useRef(null);
+  const [documents, setDocuments] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [typeFilter, setTypeFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [showUpload, setShowUpload] = useState(false);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
   const [uploadForm, setUploadForm] = useState({
     document_type: 'certificate', title: '', description: '', tags: '',
   });
 
+  useEffect(() => {
+    let active = true;
+    trackerVaultApi.getDocuments()
+      .then((res) => {
+        if (active && Array.isArray(res.data)) {
+          setDocuments(res.data);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load vault documents:', err);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
   const filtered = documents.filter(d => {
+    const tags = Array.isArray(d.tags) ? d.tags : [];
     if (typeFilter !== 'all' && d.document_type !== typeFilter) return false;
     if (search && !d.title.toLowerCase().includes(search.toLowerCase()) &&
-        !d.tags.some(t => t.toLowerCase().includes(search.toLowerCase()))) return false;
+        !tags.some(t => t.toLowerCase().includes(search.toLowerCase()))) return false;
     return true;
   });
 
-  const handleUpload = () => {
-    const newDoc = {
-      id: `d${Date.now()}`,
-      document_type: uploadForm.document_type,
-      title: uploadForm.title,
-      file_name: `${uploadForm.title.toLowerCase().replace(/\s+/g, '_')}.pdf`,
-      file_size_bytes: Math.floor(Math.random() * 500000) + 50000,
-      mime_type: 'application/pdf',
-      is_verified: false,
-      is_shared_with_tpo: false,
-      tags: uploadForm.tags.split(',').map(t => t.trim()).filter(Boolean),
-      created_at: new Date().toISOString().split('T')[0],
-    };
-    setDocuments(prev => [newDoc, ...prev]);
-    setShowUpload(false);
-    setUploadForm({ document_type: 'certificate', title: '', description: '', tags: '' });
+  const handleUpload = async () => {
+    const cleanTitle = uploadForm.title.trim();
+    if (!cleanTitle) return;
+    const fileName = selectedFile?.name || `${cleanTitle.toLowerCase().replace(/\s+/g, '_')}.pdf`;
+    const fileSize = selectedFile?.size || 0;
+    const mimeType = selectedFile?.type || 'application/pdf';
+    try {
+      setUploading(true);
+      const res = await trackerVaultApi.uploadDocument({
+        document_type: uploadForm.document_type,
+        title: cleanTitle,
+        description: uploadForm.description || null,
+        file_url: `/uploads/vault/${encodeURIComponent(fileName)}`,
+        file_name: fileName,
+        file_size_bytes: fileSize || null,
+        mime_type: mimeType,
+        tags: uploadForm.tags.split(',').map(t => t.trim()).filter(Boolean),
+      });
+      setDocuments(prev => [res.data, ...prev]);
+      setShowUpload(false);
+      setSelectedFile(null);
+      setUploadForm({ document_type: 'certificate', title: '', description: '', tags: '' });
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to upload document.');
+    } finally {
+      setUploading(false);
+    }
   };
 
-  const handleDelete = (id) => {
-    setDocuments(prev => prev.filter(d => d.id !== id));
+  const handleDelete = async (id) => {
+    try {
+      await trackerVaultApi.deleteDocument(id);
+      setDocuments(prev => prev.filter(d => d.id !== id));
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to delete document.');
+    }
   };
 
-  const toggleShare = (id) => {
-    setDocuments(prev => prev.map(d => d.id === id ? { ...d, is_shared_with_tpo: !d.is_shared_with_tpo } : d));
+  const toggleShare = async (doc) => {
+    try {
+      const res = await trackerVaultApi.updateDocument(doc.id, {
+        is_shared_with_tpo: !doc.is_shared_with_tpo,
+      });
+      setDocuments(prev => prev.map(d => d.id === doc.id ? res.data : d));
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to update share setting.');
+    }
   };
 
   const stats = {
@@ -143,13 +181,13 @@ export default function DocumentVault() {
                   <span>{doc.file_name}</span> · <span>{formatFileSize(doc.file_size_bytes)}</span> · <span>{doc.created_at}</span>
                 </div>
                 <div style={{ display: 'flex', gap: '0.25rem', marginTop: '0.3rem' }}>
-                  {doc.tags.map(t => (
+                  {(doc.tags || []).map(t => (
                     <span key={t} style={{ background: 'rgba(99,102,241,0.1)', color: '#6366f1', padding: '0.1rem 0.35rem', borderRadius: '4px', fontSize: '0.65rem' }}>{t}</span>
                   ))}
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                <button onClick={() => toggleShare(doc.id)} title={doc.is_shared_with_tpo ? 'Unshare with TPO' : 'Share with TPO'} style={{
+                <button onClick={() => toggleShare(doc)} title={doc.is_shared_with_tpo ? 'Unshare with TPO' : 'Share with TPO'} style={{
                   padding: '0.35rem 0.7rem', borderRadius: '6px', border: '1px solid var(--border-primary)', cursor: 'pointer',
                   background: doc.is_shared_with_tpo ? 'rgba(245,158,11,0.12)' : 'transparent',
                   color: doc.is_shared_with_tpo ? '#f59e0b' : 'var(--text-muted)', fontSize: '0.72rem',
@@ -181,17 +219,29 @@ export default function DocumentVault() {
               style={{ width: '100%', minHeight: '60px', padding: '0.6rem 1rem', borderRadius: '8px', border: '1px solid var(--border-primary)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', marginBottom: '0.75rem', resize: 'vertical' }} />
             <input value={uploadForm.tags} onChange={e => setUploadForm(f => ({ ...f, tags: e.target.value }))} placeholder="Tags (comma-separated)"
               style={{ width: '100%', padding: '0.6rem 1rem', borderRadius: '8px', border: '1px solid var(--border-primary)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', marginBottom: '1rem' }} />
-            <div style={{
-              border: '2px dashed var(--border-primary)', borderRadius: '12px', padding: '2rem',
-              textAlign: 'center', marginBottom: '1rem', color: 'var(--text-muted)', cursor: 'pointer',
-            }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg"
+              style={{ display: 'none' }}
+              onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+            />
+            <div
+              onClick={() => fileInputRef.current?.click()}
+              style={{
+                border: '2px dashed var(--border-primary)', borderRadius: '12px', padding: '1.5rem',
+                textAlign: 'center', marginBottom: '1rem', color: 'var(--text-muted)', cursor: 'pointer',
+              }}
+            >
               <div style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>📎</div>
-              <div>Click or drag to upload file</div>
-              <div style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>PDF, DOCX, JPG, PNG (max 10MB)</div>
+              <div>{selectedFile ? selectedFile.name : 'Click to choose file'}</div>
+              <div style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>PDF, JPG, PNG (max 10MB)</div>
             </div>
             <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
               <button onClick={() => setShowUpload(false)} style={{ padding: '0.5rem 1.2rem', borderRadius: '8px', border: '1px solid var(--border-primary)', background: 'transparent', color: 'var(--text-secondary)', cursor: 'pointer' }}>Cancel</button>
-              <button onClick={handleUpload} disabled={!uploadForm.title} style={{ padding: '0.5rem 1.2rem', borderRadius: '8px', border: 'none', background: 'var(--accent-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer', opacity: uploadForm.title ? 1 : 0.5 }}>Upload</button>
+              <button onClick={handleUpload} disabled={!uploadForm.title.trim() || uploading} style={{ padding: '0.5rem 1.2rem', borderRadius: '8px', border: 'none', background: 'var(--accent-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer', opacity: uploadForm.title.trim() ? 1 : 0.5 }}>
+                {uploading ? 'Uploading...' : 'Upload'}
+              </button>
             </div>
           </div>
         </div>

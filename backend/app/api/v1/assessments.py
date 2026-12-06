@@ -136,6 +136,26 @@ async def submit_assessment_endpoint(
         for sq in session.session_questions
     ]
     
+    # Snapshot response fields before post-submit notifications potentially commit the session
+    result_payload = {
+        "id": session.id,
+        "topic": session.topic,
+        "difficulty": session.difficulty,
+        "score": session.score,
+        "total_questions": total,
+        "correct": correct,
+        "incorrect": total - correct,
+        "percentage": session.score,
+        "accuracy": round((correct / total * 100), 2) if total > 0 else 0.0,
+        "weak_subtopics": list({
+            sq.question.concept or sq.question.topic
+            for sq in session.session_questions
+            if not sq.is_correct and sq.question and (sq.question.concept or sq.question.topic)
+        }),
+        "questions": questions_response,
+        "completed_at": session.completed_at,
+    }
+
     # Notify on high score (>= 70%) and update skill confidence via assessment_engine
     if session.score and session.score >= 70:
         try:
@@ -158,18 +178,7 @@ async def submit_assessment_endpoint(
         except Exception:
             pass  # Don't fail the submission if notification fails
 
-    return {
-        "id": session.id,
-        "topic": session.topic,
-        "difficulty": session.difficulty,
-        "score": session.score,
-        "total_questions": total,
-        "correct": correct,
-        "incorrect": total - correct,
-        "percentage": session.score,
-        "questions": questions_response,
-        "completed_at": session.completed_at
-    }
+    return result_payload
 
 
 @router.get("/history", response_model=list[AssessmentHistoryItemResponse])
@@ -211,13 +220,21 @@ async def submit_code_endpoint(
     current_user: User = Depends(get_current_user)
 ):
     from app.services.assessment_engine import submit_code
+    raw_qid = request.get("question_id")
+    code = request.get("code")
+    if not raw_qid or code is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="question_id and code are required")
+    try:
+        qid = uuid.UUID(str(raw_qid))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid question_id UUID")
     return await submit_code(
         db=db,
         student_id=current_user.id,
         session_id=session_id,
-        question_id=uuid.UUID(request["question_id"]),
-        code=request["code"],
-        language=request.get("language", "python")
+        question_id=qid,
+        code=str(code),
+        language=str(request.get("language", "python")),
     )
 
 @router.get("/history/detailed")
@@ -238,13 +255,96 @@ async def get_my_analytics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    result = await db.execute(
+        select(AssessmentSession)
+        .where(
+            AssessmentSession.student_id == current_user.id,
+            AssessmentSession.status == "completed",
+        )
+        .order_by(AssessmentSession.completed_at.asc(), AssessmentSession.started_at.asc())
+    )
+    sessions = result.scalars().all()
+    if not sessions:
+        return {
+            "topics": [],
+            "topic_breakdown": [],
+            "weakest_topic": None,
+            "cohort_comparison": [],
+            "history": [],
+            "overall_avg": 0.0,
+            "total_sessions": 0,
+        }
+
+    by_topic: dict[str, list[float]] = {}
+    history = []
+    for s in sessions:
+        sc = float(s.score or 0.0)
+        by_topic.setdefault(s.topic, []).append(sc)
+        dt = s.completed_at or s.started_at
+        history.append({
+            "session_id": str(s.id),
+            "topic": s.topic,
+            "score": round(sc, 1),
+            "date": dt.date().isoformat() if dt else None,
+        })
+
+    topics = []
+    topic_breakdown = []
+    cohort_comparison = []
+    from sqlalchemy import func as sqfunc
+    for topic_name, scores in by_topic.items():
+        avg_sc = round(sum(scores) / len(scores), 1)
+        trend_delta = round(scores[-1] - scores[0], 1) if len(scores) >= 2 else 0.0
+        topics.append({
+            "name": topic_name,
+            "avg_score": avg_sc,
+            "attempts": len(scores),
+            "trend": trend_delta,
+        })
+        topic_breakdown.append({
+            "topic": topic_name,
+            "avg_score": avg_sc,
+            "attempts": len(scores),
+            "trend": "up" if trend_delta >= 0 else "down",
+        })
+        cohort_res = await db.execute(
+            select(sqfunc.avg(AssessmentSession.score)).where(
+                sqfunc.lower(AssessmentSession.topic) == topic_name.lower(),
+                AssessmentSession.status == "completed",
+                AssessmentSession.score.is_not(None),
+            )
+        )
+        cohort_avg = round(float(cohort_res.scalar_one_or_none() or avg_sc), 1)
+        all_topic_res = await db.execute(
+            select(AssessmentSession.score).where(
+                sqfunc.lower(AssessmentSession.topic) == topic_name.lower(),
+                AssessmentSession.status == "completed",
+                AssessmentSession.score.is_not(None),
+            )
+        )
+        all_scores = [float(x) for x in all_topic_res.scalars().all()]
+        below_or_equal = sum(1 for x in all_scores if x >= avg_sc)
+        top_pct = max(1, round((below_or_equal / max(len(all_scores), 1)) * 100))
+        cohort_comparison.append({
+            "topic": topic_name,
+            "my_score": avg_sc,
+            "avg_score": cohort_avg,
+            "percentile": top_pct,
+        })
+
+    weakest = min(topics, key=lambda t: t["avg_score"])
+    overall_avg = round(sum(float(s.score or 0.0) for s in sessions) / len(sessions), 1)
+
     return {
-        "topics": [
-            {"name": "Python", "avg_score": 85.0, "attempts": 3, "trend": 5.0}
-        ],
-        "overall_avg": 85.0,
-        "total_sessions": 3
+        "topics": topics,
+        "topic_breakdown": topic_breakdown,
+        "weakest_topic": {"topic": weakest["name"], "score": weakest["avg_score"]},
+        "cohort_comparison": cohort_comparison,
+        "history": list(reversed(history)),
+        "overall_avg": overall_avg,
+        "total_sessions": len(sessions),
     }
+
 
 @router.get("/analytics/cohort/{skill}")
 async def get_cohort_analytics(
@@ -252,12 +352,34 @@ async def get_cohort_analytics(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    from sqlalchemy import func as sqfunc
+    res = await db.execute(
+        select(AssessmentSession).where(
+            sqfunc.lower(AssessmentSession.topic) == skill.lower(),
+            AssessmentSession.status == "completed",
+            AssessmentSession.score.is_not(None),
+        )
+    )
+    all_sessions = res.scalars().all()
+    all_scores = [float(s.score) for s in all_sessions]
+    my_scores = [float(s.score) for s in all_sessions if s.student_id == current_user.id]
+    cohort_avg = round(sum(all_scores) / len(all_scores), 1) if all_scores else 0.0
+    student_score = round(sum(my_scores) / len(my_scores), 1) if my_scores else 0.0
+    percentile = (
+        round((sum(1 for sc in all_scores if sc < student_score) / len(all_scores)) * 100, 1)
+        if all_scores and my_scores
+        else 0.0
+    )
+    buckets = [0, 0, 0, 0, 0]
+    for sc in all_scores:
+        idx = min(4, max(0, int(sc // 20)))
+        buckets[idx] += 1
     return {
         "skill": skill,
-        "cohort_avg": 65.0,
-        "student_score": 85.0,
-        "percentile": 90.0,
-        "distribution": [10, 20, 30, 25, 15]
+        "cohort_avg": cohort_avg,
+        "student_score": student_score,
+        "percentile": percentile,
+        "distribution": buckets,
     }
 
 
@@ -270,22 +392,21 @@ async def start_quick_quiz(
     current_user: User = Depends(get_current_user)
 ):
     """Start a quick 5-question quiz on a specific topic."""
-    # Reuse existing create_assessment_session which already selects random questions
     session = await create_assessment_session(
         db=db,
         student_id=current_user.id,
         topic=request.topic,
-        difficulty=request.difficulty
+        difficulty=request.difficulty,
+        max_questions=5,
     )
 
-    # Limit to 5 questions for quick quiz
     questions_response = [
         {
             "id": sq.question.id,
             "question_text": sq.question.question_text,
             "options": sq.question.options
         }
-        for sq in session.session_questions[:5]
+        for sq in session.session_questions
     ]
 
     return {
@@ -339,4 +460,62 @@ async def get_trends(
     """Score trends per topic over time."""
     from app.services.assessment_engine import get_performance_trends
     return await get_performance_trends(db, current_user.id)
+
+
+@router.get("/skills")
+async def list_assessment_skills(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List distinct assessment topics available in the question bank."""
+    from app.models.assessment import AssessmentQuestionBank
+    res = await db.execute(
+        select(AssessmentQuestionBank.topic)
+        .where(AssessmentQuestionBank.is_active == True)
+        .distinct()
+    )
+    return sorted([t for t in res.scalars().all() if t])
+
+
+@router.get("/{session_id}", response_model=AssessmentSessionResponse)
+async def get_assessment_session(
+    session_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Resume an existing in-progress assessment session without leaking answers."""
+    result = await db.execute(
+        select(AssessmentSession)
+        .where(
+            AssessmentSession.id == session_id,
+            AssessmentSession.student_id == current_user.id,
+        )
+        .options(
+            selectinload(AssessmentSession.session_questions)
+            .selectinload(AssessmentSessionQuestion.question)
+        )
+    )
+    session = result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment session not found")
+    if session.status == "completed":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assessment already completed")
+
+    questions_response = [
+        {
+            "id": sq.question.id,
+            "question_text": sq.question.question_text,
+            "options": sq.question.options,
+        }
+        for sq in sorted(session.session_questions, key=lambda x: x.order_index)
+        if sq.question
+    ]
+    return {
+        "id": session.id,
+        "topic": session.topic,
+        "difficulty": session.difficulty,
+        "status": session.status,
+        "started_at": session.started_at,
+        "questions": questions_response,
+    }
 

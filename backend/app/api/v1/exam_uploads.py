@@ -76,7 +76,7 @@ async def upload_exam_sheet(
         raise HTTPException(status_code=403, detail="Only TPO, Admin, or Faculty can upload exam sheets.")
 
     # Validate file type
-    ext = Path(file.filename).suffix.lower()
+    ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
@@ -150,21 +150,20 @@ async def list_uploads(
     db: AsyncSession = Depends(get_db),
 ):
     """List all exam uploads. TPO/Admin sees all, Faculty sees their department."""
+    if current_user.role not in ("tpo", "admin", "faculty", "hod"):
+        raise HTTPException(status_code=403, detail="Only TPO, Admin, or Faculty can list exam uploads.")
+
     dept_filter = department
     if current_user.role in ("faculty", "hod"):
-        # Faculty can only see their department's uploads
         from sqlalchemy import select
-        stmt = select(Student).where(Student.id == current_user.id)
-        # Actually, get faculty's department
-        from app.models.user import Faculty
+        from app.models.user import Faculty, Department
         stmt = select(Faculty).where(Faculty.id == current_user.id)
         result = await db.execute(stmt)
         fac = result.scalar_one_or_none()
         if fac:
-            from app.models.user import Department
             dept_obj = await db.get(Department, fac.department_id)
             if dept_obj:
-                dept_filter = dept_obj.name
+                dept_filter = dept_obj.code or dept_obj.name
 
     uploads = await exam_upload_service.list_uploads(db, department=dept_filter, section=section, limit=limit, offset=offset)
     return [
@@ -226,6 +225,9 @@ async def get_upload_detail(
     db: AsyncSession = Depends(get_db),
 ):
     """Get full details of an uploaded exam sheet including all student results and ranks."""
+    if current_user.role not in ("tpo", "admin", "faculty", "hod"):
+        raise HTTPException(status_code=403, detail="Only TPO, Admin, or Faculty can view full exam sheets.")
+
     data = await exam_upload_service.get_upload_detail(db, upload_id)
     if not data:
         raise HTTPException(status_code=404, detail="Upload not found")
@@ -278,6 +280,9 @@ async def get_upload_stats(
     db: AsyncSession = Depends(get_db),
 ):
     """Get statistics (avg, max, min, pass/fail count) for an uploaded exam."""
+    if current_user.role not in ("tpo", "admin", "faculty", "hod"):
+        raise HTTPException(status_code=403, detail="Only TPO, Admin, or Faculty can view exam statistics.")
+
     stats = await exam_upload_service.get_upload_stats(db, upload_id)
     if not stats:
         raise HTTPException(status_code=404, detail="Upload not found or no rankable column detected.")
@@ -295,6 +300,9 @@ async def get_section_results(
     db: AsyncSession = Depends(get_db),
 ):
     """Faculty views results for their section/department within a specific upload."""
+    if current_user.role not in ("tpo", "admin", "faculty", "hod"):
+        raise HTTPException(status_code=403, detail="Only TPO, Admin, or Faculty can view section results.")
+
     results = await exam_upload_service.get_section_results(
         db, upload_id, section=section, department=department
     )

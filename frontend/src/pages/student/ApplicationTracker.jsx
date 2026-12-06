@@ -5,40 +5,8 @@
  * Sprint 3 — Anjula
  */
 
-import { useState } from 'react';
-
-const MOCK_APPLICATIONS = [
-  {
-    application_id: '1', drive_title: 'TCS NQT Campus Drive 2025', company_name: 'TCS',
-    role: 'System Engineer', current_status: 'shortlisted', applied_at: '2025-09-01',
-    next_steps: 'Congratulations! You\'ve been shortlisted. Prepare for the technical interview.',
-    timeline: [
-      { id: 't1', event_type: 'applied', to_status: 'applied', description: 'Application submitted successfully', created_at: '2025-09-01T10:00:00' },
-      { id: 't2', event_type: 'status_change', from_status: 'applied', to_status: 'shortlisted', description: 'Shortlisted based on CGPA ≥ 7.0 and aptitude score', created_at: '2025-09-10T14:30:00' },
-    ],
-  },
-  {
-    application_id: '2', drive_title: 'Infosys InfyTQ SP Drive', company_name: 'Infosys',
-    role: 'Specialist Programmer', current_status: 'in_progress', applied_at: '2025-08-25',
-    next_steps: 'Interview rounds are in progress. Stay prepared for the next round.',
-    timeline: [
-      { id: 't3', event_type: 'applied', to_status: 'applied', description: 'Application via InfyTQ portal', created_at: '2025-08-25T09:00:00' },
-      { id: 't4', event_type: 'status_change', from_status: 'applied', to_status: 'shortlisted', description: 'Cleared online assessment (Score: 85/100)', created_at: '2025-09-05T16:00:00' },
-      { id: 't5', event_type: 'interview', from_status: 'shortlisted', to_status: 'in_progress', description: 'Technical Interview Round 1 scheduled', created_at: '2025-09-15T11:00:00' },
-    ],
-  },
-  {
-    application_id: '3', drive_title: 'Wipro Elite NLTH', company_name: 'Wipro',
-    role: 'Project Engineer', current_status: 'selected', applied_at: '2025-08-15',
-    next_steps: '🎉 You\'ve been selected! Check for your offer letter in the Document Vault.',
-    timeline: [
-      { id: 't6', event_type: 'applied', to_status: 'applied', description: 'Application submitted', created_at: '2025-08-15T08:30:00' },
-      { id: 't7', event_type: 'status_change', from_status: 'applied', to_status: 'shortlisted', description: 'Cleared NLTH exam', created_at: '2025-08-28T10:00:00' },
-      { id: 't8', event_type: 'interview', from_status: 'shortlisted', to_status: 'in_progress', description: 'Technical + HR Interview completed', created_at: '2025-09-08T15:00:00' },
-      { id: 't9', event_type: 'offer', from_status: 'in_progress', to_status: 'selected', description: 'Offer letter received — ₹3.5 LPA', created_at: '2025-09-20T12:00:00' },
-    ],
-  },
-];
+import { useEffect, useState } from 'react';
+import { trackerVaultApi } from '../../api/endpoints';
 
 const STATUS_CONFIG = {
   applied: { label: 'Applied', color: '#6366f1', bg: 'rgba(99,102,241,0.12)', icon: '📋' },
@@ -50,8 +18,30 @@ const STATUS_CONFIG = {
 };
 
 export default function ApplicationTracker() {
-  const [applications] = useState(MOCK_APPLICATIONS);
+  const [applications, setApplications] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [expandedApp, setExpandedApp] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    trackerVaultApi.getApplications()
+      .then((res) => {
+        if (active && Array.isArray(res.data)) {
+          setApplications(res.data);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load application tracker:', err);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  if (loading) {
+    return <div style={{ padding: '2rem', color: 'var(--text-secondary)' }}>Loading application tracker...</div>;
+  }
 
   const stats = {
     total: applications.length,
@@ -128,7 +118,7 @@ export default function ApplicationTracker() {
                   {/* Timeline */}
                   <div style={{ position: 'relative', paddingLeft: '2rem' }}>
                     <div style={{ position: 'absolute', left: '0.65rem', top: 0, bottom: 0, width: '2px', background: 'var(--border-primary)' }} />
-                    {app.timeline.map((event, idx) => {
+                    {(app.timeline || []).map((event, idx) => {
                       const eventStatus = STATUS_CONFIG[event.to_status] || STATUS_CONFIG.applied;
                       return (
                         <div key={event.id} style={{ position: 'relative', paddingBottom: idx < app.timeline.length - 1 ? '1.5rem' : 0 }}>

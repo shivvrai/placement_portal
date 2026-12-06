@@ -29,13 +29,16 @@ export default function AppSidebar({ logo, subtitle, navItems, footerItems = [] 
           <div>
             <div className="sidebar-logo">{logo}</div>
             {subtitle && (
-              <div style={{
-                fontSize: 'var(--font-size-xs)',
-                color: 'var(--text-muted)',
-                marginTop: 2,
-                fontWeight: 500,
-                letterSpacing: '-0.01em',
-              }}>
+              <div
+                className="sidebar-subtitle"
+                style={{
+                  fontSize: 'var(--font-size-xs)',
+                  color: 'var(--text-muted)',
+                  marginTop: 2,
+                  fontWeight: 500,
+                  letterSpacing: '-0.01em',
+                }}
+              >
                 {subtitle}
               </div>
             )}
@@ -55,10 +58,11 @@ export default function AppSidebar({ logo, subtitle, navItems, footerItems = [] 
               <NavLink
                 key={item.path}
                 to={item.path}
+                title={item.label}
                 className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
               >
                 <span style={{ fontSize: '0.95rem', lineHeight: 1, opacity: 0.85 }}>{item.icon}</span>
-                <span>{item.label}</span>
+                <span className="nav-item-label">{item.label}</span>
               </NavLink>
             ))}
           </div>
@@ -70,12 +74,15 @@ export default function AppSidebar({ logo, subtitle, navItems, footerItems = [] 
         padding: '12px 14px',
         borderTop: '1px solid var(--sidebar-border)',
       }}>
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          marginBottom: 10,
-        }}>
+        <div
+          className="sidebar-user-row"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            marginBottom: 10,
+          }}
+        >
           <div style={{
             width: 32,
             height: 32,
@@ -92,7 +99,7 @@ export default function AppSidebar({ logo, subtitle, navItems, footerItems = [] 
           }}>
             {user?.first_name?.[0]}{user?.last_name?.[0]}
           </div>
-          <div style={{ overflow: 'hidden', minWidth: 0 }}>
+          <div className="sidebar-user-meta" style={{ overflow: 'hidden', minWidth: 0 }}>
             <div style={{
               fontSize: 'var(--font-size-sm)',
               fontWeight: 600,
@@ -118,6 +125,7 @@ export default function AppSidebar({ logo, subtitle, navItems, footerItems = [] 
         <button
           className="btn btn-ghost"
           onClick={handleLogout}
+          title="Sign out"
           style={{
             width: '100%',
             justifyContent: 'flex-start',
@@ -132,7 +140,7 @@ export default function AppSidebar({ logo, subtitle, navItems, footerItems = [] 
             <polyline points="16 17 21 12 16 7" />
             <line x1="21" y1="12" x2="9" y2="12" />
           </svg>
-          Sign out
+          <span className="sidebar-signout-label">Sign out</span>
         </button>
       </div>
     </aside>

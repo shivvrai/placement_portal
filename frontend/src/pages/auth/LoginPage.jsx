@@ -7,6 +7,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { BASE_URL } from '../../api/client';
 
 const DEMO_ROLES = [
   {
@@ -45,6 +46,30 @@ const DEMO_ROLES = [
     portal: '/admin/dashboard',
     desc: 'Institutional data migration, student onboarding & settings',
   },
+  {
+    role: 'faculty',
+    label: 'Faculty / HOD',
+    icon: '🏛️',
+    name: 'CS Department HOD',
+    tag: 'CS Dept',
+    email: 'faculty.cs@ccip.edu',
+    password: 'faculty123',
+    color: '#06b6d4',
+    portal: '/faculty/dashboard',
+    desc: 'Curriculum gaps, skill radar & at-risk student counseling',
+  },
+  {
+    role: 'recruiter',
+    label: 'Recruiter',
+    icon: '💼',
+    name: 'Google India HR',
+    tag: 'Partner CRM',
+    email: 'recruiter.google.india@demo.ccip',
+    password: 'recruiter123',
+    color: '#ec4899',
+    portal: '/recruiter/dashboard',
+    desc: 'Shortlisted candidates, drive pipeline & interview feedback',
+  },
 ];
 
 export default function LoginPage() {
@@ -78,12 +103,20 @@ export default function LoginPage() {
 
     try {
       const user = await login(targetEmail, targetPassword, options);
-      const portal = user.role === 'admin' ? '/admin/dashboard' : user.role === 'student' ? '/student/dashboard' : '/tpo/dashboard';
+      const portalMap = {
+        admin: '/admin/dashboard',
+        student: '/student/dashboard',
+        tpo: '/tpo/dashboard',
+        faculty: '/faculty/dashboard',
+        hod: '/faculty/dashboard',
+        recruiter: '/recruiter/dashboard',
+      };
+      const portal = portalMap[user.role] || '/tpo/dashboard';
       navigate(portal, { replace: true });
     } catch (err) {
       if (err.isNetworkError || !err.response) {
         setNetworkError(true);
-        setError('Cannot connect to backend server at http://127.0.0.1:8000. You can proceed immediately using Demo Mode.');
+        setError(`Cannot connect to backend server (${BASE_URL}). If the Render service is waking up, please wait a few seconds and retry, or proceed using Demo Mode.`);
       } else {
         setError(err.response?.data?.detail || 'Invalid email or password. Please verify credentials or pick a demo role.');
       }
@@ -275,7 +308,7 @@ export default function LoginPage() {
                   <span>{error}</span>
                 </div>
 
-                {networkError && (
+                {networkError && (import.meta.env.DEV || import.meta.env.VITE_USE_MOCKS === 'true') && (
                   <button
                     type="button"
                     className="demo-fallback-btn"
