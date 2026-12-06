@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     DATABASE_URL: str = f"sqlite+aiosqlite:///{DEFAULT_DB_FILE.as_posix()}"
     DATABASE_ECHO: bool = False
     AUTO_SEED: bool = True
+    # Demo data uses passwords published in the README. It is only seeded when DEBUG=true,
+    # or when ALLOW_DEMO_SEED=true is set explicitly (e.g. for a demo-day deployment).
+    ALLOW_DEMO_SEED: bool = False
+    # Creates the first administrator on startup if no user with this email exists.
+    BOOTSTRAP_ADMIN_EMAIL: str = ""
+    BOOTSTRAP_ADMIN_PASSWORD: str = ""
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
@@ -70,6 +76,22 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+
+    # Registration invite codes (override in production!)
+    STAFF_INVITE_CODE: str = "CCIP-STAFF-2026"
+    RECRUITER_INVITE_CODE: str = "RECRUIT2024"
+
+    # Executes student-submitted code on the API host. Only enable inside an isolated sandbox.
+    # Unset => follows DEBUG (on for local development, off for DEBUG=false deployments).
+    ENABLE_CODE_EXECUTION: bool | None = None
+
+    @property
+    def demo_mode(self) -> bool:
+        return self.DEBUG or self.ALLOW_DEMO_SEED
+
+    @property
+    def code_execution_enabled(self) -> bool:
+        return self.DEBUG if self.ENABLE_CODE_EXECUTION is None else bool(self.ENABLE_CODE_EXECUTION)
 
     # UMS Integration Mode
     UMS_MODE: str = "mock"  # "mock" | "api" | "etl"
@@ -90,10 +112,9 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
         "http://127.0.0.1:5173",
     ]
-    CORS_ORIGIN_REGEX: str = (
-        r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
-        r"|^https://[a-zA-Z0-9-]+\.vercel\.app$"
-    )
+    # Local development only. Production frontends go in FRONTEND_URL / CORS_ORIGINS.
+    # (The old default also allowed ANY *.vercel.app site, i.e. anyone's Vercel project.)
+    CORS_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
@@ -124,6 +145,20 @@ class Settings(BaseSettings):
     }
 
 
+_INSECURE_SECRET_KEYS = {
+    "dev-secret-key-change-in-production",
+    "dev_secret_key_change_in_production_32bytesmin",
+    "CHANGE_ME_GENERATE_A_STRONG_SECRET_KEY",
+}
+
+
 @lru_cache()
 def get_settings() -> Settings:
-    return Settings()
+    s = Settings()
+    if not s.DEBUG and (s.SECRET_KEY in _INSECURE_SECRET_KEYS or len(s.SECRET_KEY) < 32):
+        # Anyone who knows a published default key can forge JWTs for any user/role.
+        raise RuntimeError(
+            "SECRET_KEY is missing, a published default, or shorter than 32 characters. "
+            "Set a strong random SECRET_KEY when DEBUG=false."
+        )
+    return s

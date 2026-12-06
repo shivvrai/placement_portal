@@ -14,6 +14,7 @@ import NotificationBell from '../../components/NotificationBell';
 import { DashboardSkeleton, ErrorBanner, EmptyState } from '../../components/ui/StateViews';
 import ChartTooltip from '../../components/ui/ChartTooltip';
 import { facultyApi } from '../../api/endpoints';
+import { useAuth } from '../../context/AuthContext';
 
 const FACULTY_NAV = [
   {
@@ -43,7 +44,11 @@ export function FacultyLayout() {
 }
 
 export default function FacultyDashboard() {
-  const [deptCode, setDeptCode] = useState('CS');
+  const { user } = useAuth();
+  // Faculty and HODs are limited to their own department (the server picks it when no code is
+  // sent); only admins can switch between departments.
+  const canSwitchDept = user?.role === 'admin';
+  const [deptCode, setDeptCode] = useState(canSwitchDept ? 'CS' : null);
   const [atRiskOnly, setAtRiskOnly] = useState(false);
   const [dashboard, setDashboard] = useState(null);
   const [students, setStudents] = useState([]);
@@ -55,9 +60,9 @@ export default function FacultyDashboard() {
       setLoading(true);
       setError('');
       const [dashRes, studRes] = await Promise.all([
-        facultyApi.getDashboard(targetDept),
+        facultyApi.getDashboard(targetDept || undefined),
         facultyApi.getStudents({
-          department_code: targetDept,
+          department_code: targetDept || undefined,
           at_risk_only: riskFilter || undefined,
           per_page: 25,
         }),
@@ -79,21 +84,23 @@ export default function FacultyDashboard() {
     <div>
       <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 'var(--space-3)' }}>
         <div>
-          <h1>Faculty Intelligence — {dashboard?.department_name || deptCode}</h1>
+          <h1>Faculty Intelligence — {dashboard?.department_name || deptCode || 'My Department'}</h1>
           <p>Department placement readiness, curriculum coverage, and at-risk student counseling</p>
         </div>
         <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'center', flexWrap: 'wrap' }}>
-          <select
-            aria-label="Select department"
-            value={deptCode}
-            onChange={(e) => setDeptCode(e.target.value)}
-            className="input"
-            style={{ height: 34, padding: '4px 32px 4px 12px', fontSize: 'var(--font-size-xs)' }}
-          >
-            {DEPT_CODES.map((c) => (
-              <option key={c} value={c}>{c} Department</option>
-            ))}
-          </select>
+          {canSwitchDept && (
+            <select
+              aria-label="Select department"
+              value={deptCode}
+              onChange={(e) => setDeptCode(e.target.value)}
+              className="input"
+              style={{ height: 34, padding: '4px 32px 4px 12px', fontSize: 'var(--font-size-xs)' }}
+            >
+              {DEPT_CODES.map((c) => (
+                <option key={c} value={c}>{c} Department</option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className={`btn ${atRiskOnly ? 'btn-primary' : 'btn-secondary'}`}

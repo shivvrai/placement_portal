@@ -224,10 +224,11 @@ async def submit_experience(
 @router.post("/{experience_id}/upvote", summary="Upvote an experience")
 async def upvote_experience(
     experience_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Increment the helpful upvotes count for an interview experience.
+    Increment the helpful upvotes count for an interview experience (once per user).
     """
     res = await db.execute(
         select(InterviewExperience).where(InterviewExperience.id == experience_id)
@@ -235,6 +236,9 @@ async def upvote_experience(
     exp = res.scalar_one_or_none()
     if not exp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Interview experience not found")
+
+    from app.models.system import register_upvote
+    await register_upvote(db, current_user.id, "interview_experience", exp.id)
 
     exp.upvotes = (exp.upvotes or 0) + 1
     await db.commit()

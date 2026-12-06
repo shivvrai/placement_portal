@@ -131,6 +131,8 @@ async def upvote_review(
     current_user: User = Depends(_any_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.models.system import register_upvote
+    await register_upvote(db, current_user.id, "company_review", review_id)
     r = await svc.upvote_review(db, review_id)
     return MessageResponse(message=f"Upvoted! Total: {r.upvotes}")
 

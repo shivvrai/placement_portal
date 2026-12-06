@@ -34,8 +34,15 @@ async def get_calendar_drives(
     )
     result = await db.execute(stmt)
     drives = result.scalars().all()
+    if current_user.role == "student":
+        # Students only see drives they are eligible for (or already applied to)
+        from app.services.drive_service import filter_drives_for_student
+        drives = await filter_drives_for_student(db, list(drives), current_user.id)
 
-    conflicts_map = _get_conflict_pairs(drives)
+    # Only active drives can clash; finished/cancelled ones should not raise warnings
+    conflicts_map = _get_conflict_pairs(
+        [d for d in drives if d.status in ("upcoming", "open", "in_progress")]
+    )
     conflicted_ids = set()
     for c in conflicts_map:
         conflicted_ids.add(str(c["drive_a_id"]))
@@ -60,7 +67,7 @@ async def get_calendar_drives(
 
 @router.get("/drives/month", summary="Drives for a specific month")
 async def get_drives_for_month(
-    year: int = Query(..., ge=2020, le=2030),
+    year: int = Query(..., ge=2000, le=2100),
     month: int = Query(..., ge=1, le=12),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -80,6 +87,10 @@ async def get_drives_for_month(
     )
     result = await db.execute(stmt)
     drives = result.scalars().all()
+    if current_user.role == "student":
+        # Students only see drives they are eligible for (or already applied to)
+        from app.services.drive_service import filter_drives_for_student
+        drives = await filter_drives_for_student(db, list(drives), current_user.id)
 
     return [
         {
@@ -130,6 +141,13 @@ async def reschedule_drive(
             drive.registration_deadline = parsed_dl
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid registration_deadline ISO datetime format")
+
+    if (
+        drive.drive_date
+        and drive.registration_deadline
+        and drive.registration_deadline.date() > drive.drive_date
+    ):
+        raise HTTPException(status_code=400, detail="registration_deadline must be on or before drive_date")
 
     await db.flush()
 
@@ -187,9 +205,17 @@ def _get_conflict_pairs(drives: list) -> list[dict]:
             if not a.drive_date or not b.drive_date:
                 continue
 
-            depts_a = set(d.upper() for d in (a.eligible_departments or []))
-            depts_b = set(d.upper() for d in (b.eligible_departments or []))
-            shared_depts = depts_a & depts_b
+            depts_a = set(str(d).strip().upper() for d in (a.eligible_departments or []) if d)
+            depts_b = set(str(d).strip().upper() for d in (b.eligible_departments or []) if d)
+            # An empty eligibility list means "open to all departments", so it overlaps with anything
+            if not depts_a and not depts_b:
+                shared_depts = {"ALL"}
+            elif not depts_a:
+                shared_depts = depts_b
+            elif not depts_b:
+                shared_depts = depts_a
+            else:
+                shared_depts = depts_a & depts_b
 
             if not shared_depts:
                 continue
@@ -248,6 +274,10 @@ async def get_calendar_events(
     )
     result = await db.execute(stmt)
     drives = result.scalars().all()
+    if current_user.role == "student":
+        # Students only see drives they are eligible for (or already applied to)
+        from app.services.drive_service import filter_drives_for_student
+        drives = await filter_drives_for_student(db, list(drives), current_user.id)
 
     conflicts_map = _get_conflict_pairs(drives)
     conflicted_ids = set()

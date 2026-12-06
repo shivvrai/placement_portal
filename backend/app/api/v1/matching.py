@@ -36,6 +36,8 @@ async def get_student_skill_gap(
     current_user: User = Depends(RoleChecker(["tpo", "faculty", "hod", "admin"])),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.core.scoping import ensure_student_in_scope
+    await ensure_student_in_scope(db, current_user, student_id)
     return await matching_service.compute_skill_gap(db, student_id, target_role)
 
 
@@ -51,6 +53,9 @@ async def get_skill_gap_for_student(
     if current_user.id != student_id and current_user.role not in ("tpo", "admin", "faculty", "hod"):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Not authorized to view another student's skill gap")
+    if current_user.id != student_id:
+        from app.core.scoping import ensure_student_in_scope
+        await ensure_student_in_scope(db, current_user, student_id)
     return await matching_service.compute_skill_gap(db, student_id, target_role)
 
 
@@ -104,6 +109,9 @@ async def get_student_job_matches_jobs(
     if current_user.id != student_id and current_user.role not in ("tpo", "admin", "faculty", "hod"):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Not authorized to view another student's job matches")
+    if current_user.id != student_id:
+        from app.core.scoping import ensure_student_in_scope
+        await ensure_student_in_scope(db, current_user, student_id)
     matches = await matching_service.compute_job_matches(
         db=db,
         student_id=student_id,
@@ -213,6 +221,10 @@ async def get_my_top_drives(
     student_skills = {ss.skill.normalized_name: float(ss.confidence) for ss in skill_result.scalars().all()}
     
     drives = (await db.execute(select(PlacementDrive).where(PlacementDrive.status.in_(["open", "upcoming"])).options(selectinload(PlacementDrive.company)))).scalars().all()
+    if current_user.role == "student":
+        # Don't recommend drives the student isn't eligible for
+        from app.services.drive_service import filter_drives_for_student
+        drives = await filter_drives_for_student(db, list(drives), current_user.id)
     
     results = []
     for drive in drives:
@@ -364,6 +376,8 @@ async def get_leaderboard(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    from app.core.scoping import scoped_department_code
+    dept = await scoped_department_code(db, current_user, dept)  # faculty/HOD: own department only
     return await benchmarking_service.get_department_leaderboard(db, dept, metric, current_user.id)
 
 @router.get("/matching/readiness")

@@ -122,6 +122,8 @@ async def upvote(
     current_user: User = Depends(_any_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.models.system import register_upvote
+    await register_upvote(db, current_user.id, "prep_resource", resource_id)
     r = await svc.upvote_resource(db, resource_id)
     return MessageResponse(message=f"Upvoted! Total: {r.upvotes}")
 

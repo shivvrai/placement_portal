@@ -56,6 +56,12 @@ class DriveCreateRequest(BaseModel):
     salary_ctc: Optional[float] = Field(None, ge=0)
     academic_year: Optional[str] = None
 
+    @model_validator(mode="after")
+    def _check_dates(self):
+        if self.drive_date and self.registration_deadline and self.registration_deadline.date() > self.drive_date:
+            raise ValueError("registration_deadline must be on or before drive_date")
+        return self
+
 
 class DriveUpdateRequest(BaseModel):
     title: Optional[str] = Field(None, min_length=1)

@@ -1,7 +1,7 @@
 import uuid
 import random
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
@@ -10,6 +10,9 @@ from fastapi import HTTPException, status
 from app.models.assessment import AssessmentQuestionBank, AssessmentSession, AssessmentSessionQuestion
 from app.schemas.assessment import AssessmentSubmitRequest
 from app.services.skill_profile_service import update_student_skill_from_assessment
+
+ASSESSMENT_TIME_LIMIT_MINUTES = 30
+ASSESSMENT_GRACE_MINUTES = 2  # network latency / clock skew allowance
 
 
 async def create_assessment_session(
@@ -96,7 +99,25 @@ async def submit_assessment(
         
     if session.status == "completed":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assessment already submitted")
-        
+    if session.status == "expired":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Assessment time limit was exceeded")
+
+    # 1b. Enforce the time limit (previously defined but never checked, so a student could
+    # start a quiz, look up the answers, and submit hours later for full credit).
+    if isinstance(session.started_at, datetime):
+        started = session.started_at
+        if started.tzinfo is not None:
+            started = started.astimezone(timezone.utc).replace(tzinfo=None)
+        elapsed = datetime.now(timezone.utc).replace(tzinfo=None) - started
+        if elapsed > timedelta(minutes=ASSESSMENT_TIME_LIMIT_MINUTES + ASSESSMENT_GRACE_MINUTES):
+            session.status = "expired"
+            session.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Assessment time limit of {ASSESSMENT_TIME_LIMIT_MINUTES} minutes exceeded",
+            )
+
     # 2. Evaluate answers
     correct_count = 0
     total_questions = len(session.session_questions)
@@ -498,6 +519,28 @@ async def get_performance_trends(
 
 # ─── Sprint 3: Code Sandbox ─────────────────────────────────────────
 
+MAX_CODE_SUBMISSION_CHARS = 20_000
+
+
+def _sandbox_limits_kwargs() -> dict:
+    """Best-effort resource limits for the child process (POSIX only)."""
+    import os
+    if os.name != "posix":
+        return {}
+
+    def _apply_limits():
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (3, 3))                       # CPU seconds
+        resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)      # memory
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024,) * 2)         # max file write
+        try:
+            os.setsid()
+        except OSError:
+            pass
+
+    return {"preexec_fn": _apply_limits}
+
+
 async def submit_code(db: AsyncSession, student_id: uuid.UUID, session_id: uuid.UUID, question_id: uuid.UUID, code: str, language: str) -> dict:
     import os
     import sys
@@ -511,6 +554,21 @@ async def submit_code(db: AsyncSession, student_id: uuid.UUID, session_id: uuid.
         raise HTTPException(status_code=404, detail="Assessment session not found")
     if session.student_id != student_id:
         raise HTTPException(status_code=403, detail="Not authorized to submit code to this assessment session")
+    if session.status in ("completed", "expired"):
+        raise HTTPException(status_code=400, detail="This assessment session is no longer active")
+
+    # SECURITY: this endpoint executes student-supplied code on the API host. A temp directory
+    # is NOT a sandbox (the code can read .env, the database, the network...). It is therefore
+    # disabled unless explicitly enabled, and should only be enabled when the API runs inside an
+    # isolated container. Prefer an external judge (e.g. Judge0) for production.
+    from app.core.config import get_settings
+    if not get_settings().code_execution_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Code execution is disabled on this server (set ENABLE_CODE_EXECUTION=true in an isolated environment)",
+        )
+    if len(code) > MAX_CODE_SUBMISSION_CHARS:
+        raise HTTPException(status_code=413, detail=f"Code exceeds {MAX_CODE_SUBMISSION_CHARS} characters")
 
     result = await db.execute(select(AssessmentQuestionBank).where(AssessmentQuestionBank.id == question_id))
     question = result.scalar_one_or_none()
@@ -544,10 +602,11 @@ async def submit_code(db: AsyncSession, student_id: uuid.UUID, session_id: uuid.
                         stderr=asyncio.subprocess.PIPE,
                         cwd=sandbox_dir,
                         env=safe_env,
+                        **_sandbox_limits_kwargs(),
                     )
                     stdout, stderr = await asyncio.wait_for(proc.communicate(input=input_data.encode()), timeout=3.0)
-                    actual = stdout.decode().strip()
-                    err = stderr.decode().strip()
+                    actual = stdout[:65536].decode(errors="replace").strip()
+                    err = stderr[:4096].decode(errors="replace").strip()
                     
                     if proc.returncode == 0 and actual == expected.strip():
                         passed += 1

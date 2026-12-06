@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload, joinedload
 from fastapi import HTTPException, status
 
 from app.models.industry import Company
-from app.models.placement import PlacementDrive, Application, InterviewStage
+from app.models.placement import PlacementDrive, Application, InterviewStage, PlacementOutcome
 from app.models.user import Student, Department
 from app.schemas.drive import DriveCreateRequest, DriveUpdateRequest, ApplicationStageUpdate, OfferCreate
 
@@ -30,11 +30,65 @@ async def get_drive(db: AsyncSession, drive_id: uuid.UUID) -> PlacementDrive:
     return drive
 
 
+# ─── Eligibility ───────────────────────────────────────────────────────────────
+
+async def get_student_eligibility_profile(db: AsyncSession, student_id: uuid.UUID) -> Optional[dict]:
+    """CGPA, department code and active backlog count used for drive eligibility. None if no student."""
+    from app.models.academic import AcademicRecord
+
+    res = await db.execute(
+        select(Student).where(Student.id == student_id).options(selectinload(Student.department))
+    )
+    student = res.scalar_one_or_none()
+    if student is None:
+        return None
+    backlogs = (await db.execute(
+        select(func.count(AcademicRecord.id)).where(
+            AcademicRecord.student_id == student_id,
+            AcademicRecord.status == "failed",
+        )
+    )).scalar_one() or 0
+    return {
+        "cgpa": float(student.cgpa) if student.cgpa is not None else None,
+        "dept": (student.department.code if student.department else "").strip().upper(),
+        "backlogs": int(backlogs),
+    }
+
+
+def check_drive_eligibility(drive: PlacementDrive, profile: Optional[dict]) -> tuple[bool, Optional[str]]:
+    """Return (eligible, reason_if_not) for a student profile from get_student_eligibility_profile()."""
+    if profile is None:
+        return False, "Only students with a student profile can apply to drives"
+    if drive.min_cgpa is not None:
+        if profile["cgpa"] is None or profile["cgpa"] < float(drive.min_cgpa):
+            return False, f"Not eligible: minimum CGPA for this drive is {float(drive.min_cgpa):.2f}"
+    eligible_depts = {str(d).strip().upper() for d in (drive.eligible_departments or []) if d}
+    if eligible_depts and profile["dept"] not in eligible_depts:
+        return False, "Not eligible: your department is not eligible for this drive"
+    if drive.max_backlogs is not None and profile["backlogs"] > drive.max_backlogs:
+        return False, f"Not eligible: maximum {drive.max_backlogs} active backlog(s) allowed"
+    return True, None
+
+
+async def filter_drives_for_student(
+    db: AsyncSession, drives: list[PlacementDrive], student_id: uuid.UUID
+) -> list[PlacementDrive]:
+    """Keep only drives the student is eligible for, plus any they have already applied to."""
+    profile = await get_student_eligibility_profile(db, student_id)
+    applied_ids = set((await db.execute(
+        select(Application.drive_id).where(Application.student_id == student_id)
+    )).scalars().all())
+    return [
+        d for d in drives
+        if d.id in applied_ids or check_drive_eligibility(d, profile)[0]
+    ]
+
+
 async def list_drives(
     db: AsyncSession,
     status_filter: Optional[str] = None,
     department_code: Optional[str] = None,
-    student_id: Optional[uuid.UUID] = None,  # used to compute has_applied
+    student_id: Optional[uuid.UUID] = None,  # when set, only drives this student is eligible for
     page: int = 1,
     per_page: int = 20,
 ) -> tuple[list[PlacementDrive], int]:
@@ -46,8 +100,14 @@ async def list_drives(
 
     if status_filter:
         query = query.where(PlacementDrive.status == status_filter)
-    # NOTE: department_code is accepted for API compatibility; eligible_departments is an
-    # array/JSON column that cannot be filtered portably here, so filtering is done by callers.
+
+    if student_id is not None:
+        # Eligibility rules (CGPA, department list, backlogs) can't be expressed portably in SQL
+        # across SQLite/Postgres array columns, so filter in Python, then paginate.
+        all_rows = list((await db.execute(query)).scalars().all())
+        visible = await filter_drives_for_student(db, all_rows, student_id)
+        start = (page - 1) * per_page
+        return visible[start:start + per_page], len(visible)
 
     count_q = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_q)).scalar_one()
@@ -74,12 +134,17 @@ async def create_drive(
         db.add(company)
         await db.flush()
 
+    deadline = data.registration_deadline
+    if deadline is not None and deadline.tzinfo is not None:
+        # Column is a naive UTC DateTime; storing an aware value breaks comparisons on Postgres
+        deadline = deadline.astimezone(timezone.utc).replace(tzinfo=None)
+
     drive = PlacementDrive(
         company_id=company.id,
         title=data.title,
         description=data.description,
         drive_date=data.drive_date,
-        registration_deadline=data.registration_deadline,
+        registration_deadline=deadline,
         min_cgpa=data.min_cgpa,
         eligible_departments=data.eligible_departments,
         max_backlogs=data.max_backlogs,
@@ -99,7 +164,19 @@ async def update_drive(
     drive: PlacementDrive,
     data: DriveUpdateRequest,
 ) -> PlacementDrive:
-    for field, value in data.model_dump(exclude_none=True).items():
+    updates = data.model_dump(exclude_none=True)
+    new_date = updates.get("drive_date", drive.drive_date)
+    new_deadline = updates.get("registration_deadline", drive.registration_deadline)
+    if new_date and new_deadline and new_deadline.date() > new_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="registration_deadline must be on or before drive_date",
+        )
+    if "registration_deadline" in updates and updates["registration_deadline"].tzinfo is not None:
+        updates["registration_deadline"] = (
+            updates["registration_deadline"].astimezone(timezone.utc).replace(tzinfo=None)
+        )
+    for field, value in updates.items():
         setattr(drive, field, value)
     await db.commit()
     return await get_drive(db, drive.id)
@@ -162,45 +239,10 @@ async def apply_to_drive(
             )
 
     # Eligibility: CGPA floor, department, backlogs
-    student_res = await db.execute(
-        select(Student).where(Student.id == student_id).options(selectinload(Student.department))
-    )
-    student = student_res.scalar_one_or_none()
-    if student is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only students with a student profile can apply to drives",
-        )
-
-    if drive.min_cgpa is not None:
-        if student.cgpa is None or float(student.cgpa) < float(drive.min_cgpa):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Not eligible: minimum CGPA for this drive is {float(drive.min_cgpa):.2f}",
-            )
-
-    eligible_depts = {str(d).strip().upper() for d in (drive.eligible_departments or []) if d}
-    if eligible_depts:
-        dept_code = (student.department.code if student.department else "").strip().upper()
-        if dept_code not in eligible_depts:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not eligible: your department is not eligible for this drive",
-            )
-
-    if drive.max_backlogs is not None:
-        from app.models.academic import AcademicRecord
-        backlogs = (await db.execute(
-            select(func.count(AcademicRecord.id)).where(
-                AcademicRecord.student_id == student_id,
-                AcademicRecord.status == "failed",
-            )
-        )).scalar_one() or 0
-        if backlogs > drive.max_backlogs:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Not eligible: maximum {drive.max_backlogs} active backlog(s) allowed",
-            )
+    profile = await get_student_eligibility_profile(db, student_id)
+    eligible, reason = check_drive_eligibility(drive, profile)
+    if not eligible:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
 
     app = Application(student_id=student_id, drive_id=drive_id)
     db.add(app)
@@ -368,9 +410,8 @@ async def update_application_stage(
                 app.stages = []
             app.stages.append(new_stage)
 
-    if (update.status == "selected" or app.status == "selected") and app.student:
-        if hasattr(app.student, "placement_status"):
-            setattr(app.student, "placement_status", "placed")
+    if old_status != app.status and "selected" in (old_status, app.status):
+        await sync_placement_outcome(db, app)
 
     if old_status != app.status or update.current_stage:
         try:
@@ -440,8 +481,65 @@ async def record_offer(
     app.offer_reference_number = offer.offer_reference_number
     app.offer_recorded_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
-    if app.student and hasattr(app.student, "placement_status"):
-        setattr(app.student, "placement_status", "placed")
+    await sync_placement_outcome(db, app, ctc_lpa=offer.offer_ctc_lpa, role=offer.offer_designation)
 
     await db.flush()
     return app
+
+
+async def sync_placement_outcome(
+    db: AsyncSession,
+    app: Application,
+    ctc_lpa: Optional[float] = None,
+    role: Optional[str] = None,
+) -> None:
+    """Keep PlacementOutcome in step with an application's 'selected' status.
+
+    Analytics (packages, top recruiters, TPO "placed" filters) read PlacementOutcome, but
+    offers recorded on the platform never created one, so on-platform placements were
+    invisible there. Upserts when selected; removes the outcome if the selection is reversed.
+    Requires app.drive (and drive.company) to be loaded.
+    """
+    drive = app.drive
+    company_name = (
+        drive.company.name if drive is not None and drive.company is not None
+        else (drive.title if drive is not None else "Unknown")
+    )
+    existing = (await db.execute(
+        select(PlacementOutcome).where(
+            PlacementOutcome.student_id == app.student_id,
+            PlacementOutcome.company_name == company_name,
+        )
+    )).scalars().all()
+
+    if app.status != "selected":
+        for row in existing:
+            await db.delete(row)
+        return
+
+    salary = ctc_lpa
+    if salary is None and app.offer_ctc_lpa is not None:
+        salary = float(app.offer_ctc_lpa)
+    if salary is None and drive is not None and drive.salary_ctc is not None:
+        salary = float(drive.salary_ctc)
+    role_name = (
+        role
+        or app.offer_designation
+        or ((drive.roles_offered or [None])[0] if drive is not None else None)
+        or (drive.title if drive is not None else None)
+        or "Not specified"
+    )
+
+    if existing:
+        outcome = existing[0]
+        for extra in existing[1:]:
+            await db.delete(extra)
+    else:
+        outcome = PlacementOutcome(student_id=app.student_id, company_name=company_name, role=role_name)
+        db.add(outcome)
+    outcome.role = role_name[:200]
+    outcome.salary_ctc = salary
+    outcome.placement_type = "on_campus"
+    outcome.data_type = "real"
+    if drive is not None and drive.academic_year:
+        outcome.academic_year = drive.academic_year

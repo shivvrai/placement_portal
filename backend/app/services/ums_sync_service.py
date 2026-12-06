@@ -218,17 +218,27 @@ async def update_student_cgpa(
     Only considers records with a non-null grade_points value.
     """
     result = await db.execute(
-        select(AcademicRecord).where(
+        select(AcademicRecord, Subject.credits)
+        .outerjoin(Subject, AcademicRecord.subject_id == Subject.id)
+        .where(
             AcademicRecord.student_id == student.id,
             AcademicRecord.grade_points.is_not(None),
         )
     )
-    records = result.scalars().all()
+    rows = result.all()
 
-    if not records:
+    if not rows:
         return None
 
-    avg = round(sum(float(r.grade_points) for r in records) / len(records), 2)
+    # CGPA is credit-weighted: sum(grade_points * credits) / sum(credits).
+    # (A plain mean let a 1-credit lab count as much as a 4-credit core subject.)
+    total_credits = sum(float(c) for _, c in rows if c)
+    if total_credits > 0:
+        avg = round(
+            sum(float(r.grade_points) * float(c) for r, c in rows if c) / total_credits, 2
+        )
+    else:
+        avg = round(sum(float(r.grade_points) for r, _ in rows) / len(rows), 2)
     student.cgpa = avg
     student.updated_at = utcnow()
     await db.flush()

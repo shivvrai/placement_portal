@@ -838,6 +838,25 @@ export default function StudentProfile() {
   const handleUploadResume = async () => {
     if (!resumeFile) return;
 
+    // Resume upload triggers AI analysis, which needs the student's explicit consent
+    if (!profile?.consent_resume_analysis) {
+      const ok = window.confirm(
+        'Uploading your resume runs automated analysis to extract your skills. ' +
+        'Do you consent to resume analysis? (You can turn this off later in Data Privacy & Consent settings.)'
+      );
+      if (!ok) {
+        setResumeError('Resume analysis needs your consent. Enable it in Data Privacy & Consent settings to upload.');
+        return;
+      }
+      try {
+        await studentApi.updateMyConsent({ consent_resume_analysis: true });
+        setProfile((prev) => (prev ? { ...prev, consent_resume_analysis: true } : prev));
+      } catch (err) {
+        setResumeError(err.response?.data?.detail || 'Could not save consent');
+        return;
+      }
+    }
+
     setUploadingResume(true);
     setResumeError('');
 
@@ -1791,7 +1810,7 @@ export default function StudentProfile() {
                   const sName = s.skill?.name || s.name || 'Skill';
                   const sCategory = s.skill?.category || s.category || 'tool';
                   const sPercent = Math.round((s.confidence ?? 0.5) * 100);
-                  const isVerified = s.is_verified || s.source === 'resume_verified' || s.source === 'assessment' || s.confidence >= 0.75;
+                  const isVerified = s.is_verified || s.source === 'resume_verified' || s.source === 'assessment';
                   const sId = s.id || s.skill?.id || s.skill_id || sName;
 
                   return (

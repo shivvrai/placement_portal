@@ -79,6 +79,9 @@ export function AuthProvider({ children }) {
       setUser(me.data);
       return me.data;
     } catch (err) {
+      // Don't leave half-logged-in state (tokens stored but no user) if /auth/me failed
+      localStorage.removeItem('access_token');
+      localStorage.removeItem('refresh_token');
       if (!err.response) {
         err.isNetworkError = true;
       }

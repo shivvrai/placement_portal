@@ -247,6 +247,8 @@ async def get_gap_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     """Analyze the gap between curriculum skills and industry demands for a department."""
+    from app.core.scoping import scoped_department_code
+    dept = await scoped_department_code(db, current_user, dept)  # 403 for other departments
     try:
         result = await curriculum_proposal_service.run_full_gap_analysis(dept, db)
         return result
@@ -269,6 +271,22 @@ class UpdateProposalStatusRequest(PydanticBase):
     comments: Optional[str] = None
 
 
+async def _ensure_proposal_in_scope(db: AsyncSession, user: User, proposal_or_id) -> None:
+    """Faculty/HOD may only act on proposals for their own department."""
+    from app.core.scoping import get_scoped_department
+    from app.models.curriculum_proposal import CurriculumProposal
+    own_dept = await get_scoped_department(db, user)
+    if own_dept is None:
+        return
+    proposal = proposal_or_id
+    if not isinstance(proposal_or_id, CurriculumProposal):
+        proposal = await db.get(CurriculumProposal, proposal_or_id)
+        if proposal is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proposal not found")
+    if (proposal.department_code or "").upper() != (own_dept.code or "").upper():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This proposal belongs to another department")
+
+
 @router.post("/proposals", summary="Generate a full BoS curriculum proposal")
 async def create_proposal(
     data: CreateProposalRequest,
@@ -276,9 +294,11 @@ async def create_proposal(
     db: AsyncSession = Depends(get_db),
 ):
     """Generate an AI-powered full curriculum proposal for the department."""
+    from app.core.scoping import scoped_department_code
+    department_code = await scoped_department_code(db, current_user, data.department_code)
     try:
         result = await curriculum_proposal_service.generate_full_proposal(
-            department_code=data.department_code,
+            department_code=department_code,
             academic_year=data.academic_year,
             faculty_id=current_user.id,
             db=db,
@@ -293,11 +313,14 @@ async def list_proposals(
     current_user: User = Depends(_faculty_or_tpo),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all curriculum proposals."""
+    """List curriculum proposals (faculty/HOD: their own department only)."""
     from app.models.curriculum_proposal import CurriculumProposal
-    result = await db.execute(
-        select(CurriculumProposal).order_by(CurriculumProposal.created_at.desc())
-    )
+    from app.core.scoping import get_scoped_department
+    own_dept = await get_scoped_department(db, current_user)
+    stmt = select(CurriculumProposal).order_by(CurriculumProposal.created_at.desc())
+    if own_dept is not None:
+        stmt = stmt.where(func.upper(CurriculumProposal.department_code) == (own_dept.code or "").upper())
+    result = await db.execute(stmt)
     proposals = result.scalars().all()
     return [
         {
@@ -326,6 +349,7 @@ async def get_proposal(
     p = result.scalar_one_or_none()
     if not p:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proposal not found")
+    await _ensure_proposal_in_scope(db, current_user, p)
     return {
         "id": str(p.id),
         "department_code": p.department_code,
@@ -358,6 +382,22 @@ async def update_proposal_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Proposal not found")
     if data.status not in ("approved", "rejected"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Status must be 'approved' or 'rejected'")
+    # Only proposals that were actually submitted for review can be decided
+    if proposal.status != "submitted":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only submitted proposals can be reviewed (current status: '{proposal.status}')",
+        )
+    # An HOD may only decide proposals for their own department
+    if current_user.role == "hod":
+        from app.models.user import Faculty, Department
+        fac = await db.get(Faculty, current_user.id)
+        dept = await db.get(Department, fac.department_id) if fac and fac.department_id else None
+        if not dept or (proposal.department_code or "").upper() != (dept.code or "").upper():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only review proposals for your own department",
+            )
     proposal.status = data.status
     proposal.hod_comments = data.comments
     proposal.reviewed_by = current_user.id
@@ -374,6 +414,7 @@ async def download_proposal(
 ):
     """Download the curriculum proposal as a formatted .docx file."""
     from fastapi.responses import Response
+    await _ensure_proposal_in_scope(db, current_user, proposal_id)
     try:
         docx_bytes = await curriculum_proposal_service.export_proposal_to_word(proposal_id, db)
         return Response(
@@ -392,6 +433,7 @@ async def submit_proposal(
     db: AsyncSession = Depends(get_db),
 ):
     """Faculty submits their proposal for HOD review."""
+    await _ensure_proposal_in_scope(db, current_user, proposal_id)
     try:
         await curriculum_proposal_service.submit_proposal_for_review(proposal_id, current_user.id, db)
         return {"message": "Proposal submitted for HOD review", "id": str(proposal_id)}
@@ -406,5 +448,7 @@ async def get_coverage_heatmap(
     db: AsyncSession = Depends(get_db),
 ):
     """Get heatmap data: rows=subjects, cols=top industry skills, cells=0/1 coverage."""
+    from app.core.scoping import scoped_department_code
+    dept = await scoped_department_code(db, current_user, dept)
     return await curriculum_proposal_service.get_coverage_heatmap(dept, db)
 

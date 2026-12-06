@@ -8,6 +8,7 @@ Accessible by:
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import joinedload
@@ -32,6 +33,7 @@ from app.schemas.student import (
 from app.schemas.skill import StudentSkillResponse
 from app.schemas.common import MessageResponse, PaginatedResponse, PaginationMeta
 from app.services import student_service
+from app.core.scoping import scoped_department_code, ensure_student_in_scope
 
 router = APIRouter(prefix="/students", tags=["Students"])
 
@@ -599,6 +601,9 @@ async def list_students(
     if not isinstance(status, str):
         status = None
 
+    # Faculty/HOD only see their own department's students
+    department_code = await scoped_department_code(db, current_user, department_code)
+
     need_status_filter = bool(status and status != "All")
     fetch_page = 1 if need_status_filter else page
     fetch_per_page = 10000 if need_status_filter else per_page
@@ -706,6 +711,8 @@ async def get_student(
 ):
     if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if current_user.id != student_id:
+        await ensure_student_in_scope(db, current_user, student_id)
     student = await student_service.get_student_full(db, student_id)
     return _build_profile(student)
 
@@ -746,7 +753,65 @@ async def get_student_skills(
 ):
     if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if current_user.id != student_id:
+        await ensure_student_in_scope(db, current_user, student_id)
     return await student_service.get_student_skills(db, student_id)
+
+
+class VerificationUpdate(BaseModel):
+    is_verified: bool = True
+
+
+@router.patch(
+    "/{student_id}/certifications/{cert_id}/verify",
+    response_model=CertificationResponse,
+    summary="Verify a student's certification (TPO/Admin)",
+)
+async def verify_student_certification(
+    student_id: uuid.UUID,
+    cert_id: uuid.UUID,
+    data: VerificationUpdate,
+    current_user: User = Depends(RoleChecker(["tpo", "admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    return await student_service.set_certification_verified(db, student_id, cert_id, data.is_verified)
+
+
+@router.patch(
+    "/{student_id}/experience/{exp_id}/verify",
+    response_model=WorkExperienceResponse,
+    summary="Verify a student's internship / work experience (TPO/Admin)",
+)
+async def verify_student_experience(
+    student_id: uuid.UUID,
+    exp_id: uuid.UUID,
+    data: VerificationUpdate,
+    current_user: User = Depends(RoleChecker(["tpo", "admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    return await student_service.set_experience_verified(db, student_id, exp_id, data.is_verified)
+
+
+@router.get("/{student_id}/certifications", response_model=list[CertificationResponse], summary="Student certifications (TPO/Admin or self)")
+async def get_student_certifications_by_id(
+    student_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    return await student_service.get_student_certifications(db, student_id)
+
+
+@router.get("/{student_id}/experience", response_model=list[WorkExperienceResponse], summary="Student work experience (TPO/Admin or self)")
+async def get_student_experience_by_id(
+    student_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if current_user.role not in ("tpo", "admin") and current_user.id != student_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    return await student_service.get_student_experience(db, student_id)
 
 
 @router.get("/{student_id}/academic-records", response_model=list[AcademicRecordResponse], summary="Get student academic records (TPO or self)")
@@ -757,5 +822,7 @@ async def get_student_academic_records(
 ):
     if current_user.role not in ("tpo", "admin", "faculty", "hod") and current_user.id != student_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if current_user.id != student_id:
+        await ensure_student_in_scope(db, current_user, student_id)
     return await student_service.get_academic_records(db, student_id)
 

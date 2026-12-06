@@ -33,12 +33,28 @@ _faculty_or_admin = RoleChecker(["faculty", "hod", "tpo", "admin"])
 
 
 async def _resolve_department(db: AsyncSession, department_code: Optional[str], current_user: User) -> Department:
-    """Finds target department from code, user's faculty profile, or default."""
+    """Finds target department from code, user's faculty profile, or default.
+
+    Faculty/HOD users are always limited to their own department.
+    """
+    from app.core.scoping import get_scoped_department
+    own_dept = await get_scoped_department(db, current_user)
+    if own_dept is not None:
+        if department_code and department_code.strip().upper() != (own_dept.code or "").upper():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view data for your own department",
+            )
+        return own_dept
+
     if department_code:
-        res = await db.execute(select(Department).where(func.upper(Department.code) == department_code.upper()))
+        res = await db.execute(select(Department).where(func.upper(Department.code) == department_code.strip().upper()))
         dept = res.scalar_one_or_none()
         if dept:
             return dept
+        # Previously this silently fell back to another department, so the UI showed
+        # someone else's numbers under the requested department's name.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Department '{department_code}' not found")
 
     # Check current user's faculty profile
     res = await db.execute(select(Faculty).where(Faculty.id == current_user.id))
@@ -287,6 +303,8 @@ async def assign_mentor(
     student = res.scalar_one_or_none()
     if not student:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
+    from app.core.scoping import ensure_student_in_scope
+    await ensure_student_in_scope(db, current_user, student_id)
 
     intervention_title = data.intervention_type.replace("_", " ").title()
     msg = (

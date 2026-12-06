@@ -239,9 +239,116 @@ def _migrate_sqlite_columns(sync_conn):
         sync_conn.execute(text("ALTER TABLE assessment_sessions ADD COLUMN metadata JSON"))
 
 
+# Passwords used by the seed scripts and published in the README / login page
+PUBLISHED_DEMO_PASSWORDS = (
+    "admin123", "tpo123", "faculty123", "student123", "recruiter123", "alumni123", "password123",
+)
+
+
+async def _bootstrap_admin() -> None:
+    """Create the first admin from BOOTSTRAP_ADMIN_EMAIL / BOOTSTRAP_ADMIN_PASSWORD (if set)."""
+    email = (settings.BOOTSTRAP_ADMIN_EMAIL or "").strip().lower()
+    password = settings.BOOTSTRAP_ADMIN_PASSWORD or ""
+    if not email or not password:
+        return
+    if len(password) < 12 or password in PUBLISHED_DEMO_PASSWORDS:
+        logger.error("BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters; admin not created")
+        return
+    from app.core.security import hash_password
+    try:
+        async with AsyncSessionLocal() as db:
+            existing = (await db.execute(
+                select(UserModel).where(func.lower(UserModel.email) == email)
+            )).scalar_one_or_none()
+            if existing is not None:
+                return
+            db.add(UserModel(
+                email=email,
+                password_hash=await asyncio.to_thread(hash_password, password),
+                role="admin",
+                first_name="Platform",
+                last_name="Admin",
+                is_active=True,
+            ))
+            await db.commit()
+            logger.info("Bootstrap admin account created", email=email)
+    except Exception as exc:
+        logger.warning("Bootstrap admin creation failed", error=str(exc))
+
+
+async def _lock_published_demo_accounts() -> None:
+    """Outside demo mode, make accounts that still use a published demo password unusable.
+
+    Deployments that were auto-seeded earlier would otherwise keep admin@ccip.edu / admin123
+    etc. working in production. Their passwords are replaced with random ones (the data is
+    kept); an admin can issue reset links. Runs once, then records that it has run.
+    """
+    if settings.demo_mode:
+        return
+    from sqlalchemy import update, or_
+    from app.core.security import hash_password, verify_password
+    from app.models.system import SystemSetting
+    try:
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SystemSetting, 1)
+            if row is not None and isinstance(row.config, dict) and row.config.get("demo_accounts_locked"):
+                return
+
+            # Seeded accounts share a hash per role or use the seed email domains, so only those
+            # hashes are checked (keeps the number of bcrypt verifications small).
+            shared = (await db.execute(
+                select(UserModel.password_hash).group_by(UserModel.password_hash).having(func.count(UserModel.id) > 1)
+            )).scalars().all()
+            seeded = (await db.execute(
+                select(UserModel.password_hash).where(or_(
+                    UserModel.email.ilike("%@ccip.edu"), UserModel.email.ilike("%@demo.ccip"),
+                )).distinct()
+            )).scalars().all()
+
+            locked = 0
+            for pw_hash in set(shared) | set(seeded):
+                if not pw_hash:
+                    continue
+                is_demo = False
+                for demo_pw in PUBLISHED_DEMO_PASSWORDS:
+                    try:
+                        if await asyncio.to_thread(verify_password, demo_pw, pw_hash):
+                            is_demo = True
+                            break
+                    except Exception:
+                        break
+                if not is_demo:
+                    continue
+                import secrets
+                new_hash = await asyncio.to_thread(hash_password, secrets.token_urlsafe(24))
+                res = await db.execute(
+                    update(UserModel).where(UserModel.password_hash == pw_hash).values(password_hash=new_hash)
+                )
+                locked += res.rowcount or 0
+
+            config = dict(row.config) if row is not None and isinstance(row.config, dict) else {}
+            config["demo_accounts_locked"] = True
+            if row is None:
+                db.add(SystemSetting(id=1, config=config))
+            else:
+                row.config = config
+            await db.commit()
+            if locked:
+                logger.warning(
+                    "Locked accounts that used published demo passwords; use BOOTSTRAP_ADMIN_* "
+                    "and admin reset links to restore access",
+                    locked_accounts=locked,
+                )
+    except Exception as exc:
+        logger.warning("Demo account lockdown failed", error=str(exc))
+
+
 async def _seed_if_empty():
     """Populate initial demo dataset once if the database has no users."""
     if not settings.AUTO_SEED:
+        return
+    if not settings.demo_mode:
+        logger.info("Auto-seed skipped: demo data is disabled when DEBUG=false (set ALLOW_DEMO_SEED=true to override)")
         return
     try:
         async with AsyncSessionLocal() as db:
@@ -271,10 +378,13 @@ async def _initialize_database(ready_event: asyncio.Event) -> None:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
         await _seed_if_empty()
+        await _bootstrap_admin()
     except Exception as exc:
         logger.error("Database startup initialization failed", error=str(exc))
     finally:
         ready_event.set()
+    # Not needed for serving requests, so it runs after the app is marked ready
+    await _lock_published_demo_accounts()
 
 
 @asynccontextmanager
@@ -282,7 +392,7 @@ async def lifespan(app: FastAPI):
     """Application lifespan — bind port immediately while initializing DB in background."""
     configure_logging()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-    Path("uploads/offer_letters").mkdir(parents=True, exist_ok=True)
+    Path(settings.UPLOAD_DIR, "offer_letters").mkdir(parents=True, exist_ok=True)
 
     ready_event = asyncio.Event()
     set_db_ready_event(ready_event)
@@ -370,15 +480,21 @@ async def api_health_check():
 
     redis_connected = False
     redis_latency_ms = 0
+    r = None
     try:
         t0 = time.perf_counter()
         r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
         await r.ping()
         redis_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
         redis_connected = True
-        await r.aclose()
     except Exception:
         pass
+    finally:
+        if r is not None:
+            try:
+                await r.aclose()
+            except Exception:
+                pass
 
     return {
         "status": "healthy" if db_connected else "degraded",
@@ -406,14 +522,20 @@ async def health_ready(response: Response):
         settings.REDIS_URL
         and settings.REDIS_URL != "redis://localhost:6379/0"
     )
+    r = None
     try:
         r = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
         await r.ping()
         redis_status = "ok"
-        await r.aclose()
     except Exception:
         if IS_SQLITE or not redis_configured:
             redis_status = "skipped"
+    finally:
+        if r is not None:
+            try:
+                await r.aclose()
+            except Exception:
+                pass
 
     if db_ok and redis_status in ("ok", "skipped"):
         return {"status": "ready", "database": "ok", "redis": redis_status}
@@ -456,7 +578,9 @@ app.include_router(tracker_vault_router, prefix=settings.API_V1_PREFIX)
 app.include_router(faculty_router, prefix=settings.API_V1_PREFIX)
 app.include_router(portfolio_router, prefix=settings.API_V1_PREFIX)
 app.include_router(exam_uploads_router, prefix=settings.API_V1_PREFIX)
-app.include_router(portfolio_router)
+# Public vanity portfolio URLs (/portfolio/...) are also served without the API prefix.
+# Hidden from the OpenAPI schema to avoid duplicate operation IDs.
+app.include_router(portfolio_router, include_in_schema=False)
 
 
 

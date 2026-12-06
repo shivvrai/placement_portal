@@ -16,10 +16,22 @@ from app.core.audit import record_audit_event
 from app.models.user import User, Student, Department
 from app.models.system import AuditLog, SystemSetting
 from app.schemas.common import PaginatedResponse, PaginationMeta
+from pydantic import BaseModel
 
 router = APIRouter(prefix="/admin", tags=["Admin Panel"])
 _admin_only = RoleChecker(["admin"])
 settings = get_settings()
+
+async def _ensure_not_last_admin(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Refuse changes that would leave the platform without an active administrator."""
+    other_admins = (await db.execute(
+        select(func.count(User.id)).where(
+            User.role == "admin", User.is_active == True, User.id != user_id  # noqa: E712
+        )
+    )).scalar_one() or 0
+    if other_admins == 0:
+        raise HTTPException(status_code=400, detail="Cannot remove or deactivate the last active admin")
+
 
 @router.get("/users")
 async def get_users(
@@ -59,6 +71,8 @@ async def get_users(
             "email": u.email,
             "role": u.role,
             "is_active": u.is_active,
+            "company_id": u.company_id,
+            "pending_approval": u.role == "recruiter" and not u.is_active and u.company_id is None,
             "created_at": u.created_at
         })
         
@@ -82,7 +96,29 @@ async def update_user_role(
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-        
+
+    if user.id == current_user.id and new_role != "admin":
+        raise HTTPException(status_code=400, detail="You cannot remove your own admin role")
+    if user.role == "admin" and new_role != "admin":
+        await _ensure_not_last_admin(db, user.id)
+
+    # Role-specific profile tables must exist, otherwise every student/faculty endpoint
+    # breaks for the converted account.
+    if new_role == "student" and not await db.get(Student, user.id):
+        raise HTTPException(
+            status_code=400,
+            detail="This user has no student profile; create students via registration or bulk import",
+        )
+    if new_role in ("faculty", "hod"):
+        from app.models.user import Faculty
+        fac = await db.get(Faculty, user.id)
+        if not fac:
+            raise HTTPException(
+                status_code=400,
+                detail="This user has no faculty profile (department); register them as faculty instead",
+            )
+        fac.is_hod = new_role == "hod"
+
     old_role = user.role
     user.role = new_role
     
@@ -106,7 +142,18 @@ async def update_user_status(
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-        
+
+    if is_active and user.role == "recruiter" and user.company_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Recruiters must be approved with a linked company (use Approve recruiter)",
+        )
+    if not is_active:
+        if user.id == current_user.id:
+            raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
+        if user.role == "admin":
+            await _ensure_not_last_admin(db, user.id)
+
     old_status = user.is_active
     user.is_active = is_active
     
@@ -118,6 +165,54 @@ async def update_user_status(
     
     await db.commit()
     return {"message": "Status updated successfully"}
+
+@router.get("/companies", summary="Companies available to link to recruiter accounts")
+async def list_companies(
+    current_user: User = Depends(_admin_only),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.models.industry import Company
+    rows = (await db.execute(select(Company).order_by(Company.name))).scalars().all()
+    return [{"id": c.id, "name": c.name, "industry": c.industry} for c in rows]
+
+
+class ApproveRecruiterRequest(BaseModel):
+    company_id: uuid.UUID
+
+
+@router.post("/users/{user_id}/approve-recruiter", summary="Approve a recruiter and link their company")
+async def approve_recruiter(
+    user_id: uuid.UUID,
+    data: ApproveRecruiterRequest,
+    request: Request = None,
+    current_user: User = Depends(_admin_only),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.models.industry import Company
+    user = await db.get(User, user_id)
+    if not user or user.role != "recruiter":
+        raise HTTPException(status_code=404, detail="Recruiter not found")
+    company = await db.get(Company, data.company_id)
+    if not company:
+        raise HTTPException(status_code=400, detail="Unknown company")
+
+    user.company_id = company.id
+    user.is_active = True
+    await record_audit_event(
+        db, current_user.id, "RECRUITER_APPROVED", "User", str(user.id),
+        {"company_id": str(company.id), "company_name": company.name},
+        request.client.host if request and request.client else None,
+    )
+    from app.api.v1.notifications import create_notification
+    await create_notification(
+        db=db, user_id=user.id,
+        title="Recruiter account approved",
+        message=f"Your account is now linked to {company.name}. You can sign in to the recruiter portal.",
+        type="success", link="/recruiter",
+    )
+    await db.commit()
+    return {"message": "Recruiter approved", "company_id": str(company.id), "company_name": company.name}
+
 
 @router.post("/users/{user_id}/generate-reset-link")
 async def generate_reset_link(
@@ -159,7 +254,7 @@ async def bulk_import_users(
     results = []
     
     for row in csv_reader:
-        email = (row.get('email') or '').strip()
+        email = (row.get('email') or '').strip().lower()
         try:
             async with db.begin_nested():
                 if not email:
@@ -169,10 +264,10 @@ async def bulk_import_users(
                 if not first_name or not last_name:
                     raise ValueError("Missing first_name or last_name")
                 roll_number = (row.get('roll_number') or '').strip()
-                department_code = (row.get('department') or '').strip()
+                department_code = (row.get('department') or '').strip().upper()
                 
                 # Check exist
-                existing = await db.execute(select(User).where(User.email == email))
+                existing = await db.execute(select(User).where(func.lower(User.email) == email))
                 if existing.scalar_one_or_none():
                     results.append({"email": email, "status": "failed", "reason": "Email already exists"})
                     continue
@@ -426,6 +521,19 @@ async def update_settings_endpoint(
 ):
     allowed_keys = set(_DEFAULT_SYSTEM_SETTINGS.keys())
     filtered = {k: v for k, v in (data or {}).items() if k in allowed_keys}
+    # Type/range validation — a bad value here silently broke eligibility checks
+    if "cgpa_floor" in filtered:
+        try:
+            filtered["cgpa_floor"] = float(filtered["cgpa_floor"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="cgpa_floor must be a number")
+        if not 0 <= filtered["cgpa_floor"] <= 10:
+            raise HTTPException(status_code=400, detail="cgpa_floor must be between 0 and 10")
+    if "student_self_reg" in filtered and not isinstance(filtered["student_self_reg"], bool):
+        raise HTTPException(status_code=400, detail="student_self_reg must be true or false")
+    for key in ("academic_year", "notification_templates", "branding_logo", "primary_color"):
+        if key in filtered and not isinstance(filtered[key], str):
+            raise HTTPException(status_code=400, detail=f"{key} must be a string")
     row = await db.get(SystemSetting, 1)
     if not row:
         merged = dict(_DEFAULT_SYSTEM_SETTINGS)
@@ -501,7 +609,7 @@ async def preview_students(
 @router.post("/migration/students/commit", summary="Commit student roster migration and generate credentials")
 async def commit_students(
     file: UploadFile = File(...),
-    default_password: str = Query("student123"),
+    default_password: Optional[str] = Query(None, description="Leave empty to generate a unique random password per student"),
     conflict_strategy: str = Query("skip", regex="^(skip|update)$"),
     current_user: User = Depends(_admin_or_tpo),
     db: AsyncSession = Depends(get_db)

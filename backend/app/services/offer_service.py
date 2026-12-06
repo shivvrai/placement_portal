@@ -10,11 +10,27 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.placement import Application
+from app.models.placement import Application, PlacementDrive
 from app.core.audit import record_audit_event
+from app.core.config import get_settings
 from app.api.v1.notifications import create_notification
 
-UPLOAD_DIR = Path("uploads/offer_letters")
+# Single source of truth for where offer letters live (was CWD-relative "uploads/offer_letters",
+# which broke whenever the server was started from a different working directory).
+UPLOAD_DIR = Path(get_settings().UPLOAD_DIR) / "offer_letters"
+
+
+def resolve_offer_letter_path(stored_url: str) -> Path | None:
+    """Map a stored '/uploads/offer_letters/<file>.pdf' URL to a file on disk, safely."""
+    if not stored_url:
+        return None
+    name = Path(stored_url).name  # strip any directories -> no path traversal
+    if not name.lower().endswith(".pdf"):
+        return None
+    for candidate in (UPLOAD_DIR / name, Path("uploads/offer_letters") / name):
+        if candidate.is_file():
+            return candidate
+    return None
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5 MB
 
 
@@ -46,20 +62,28 @@ class OfferService:
         if "pdf" not in content_type and not filename_lower.endswith(".pdf"):
             raise HTTPException(status_code=400, detail="Only PDF files are accepted")
 
-        contents = await file.read()
+        contents = await file.read(MAX_FILE_SIZE + 1)
         if len(contents) > MAX_FILE_SIZE:
             raise HTTPException(status_code=400, detail="File exceeds 5MB limit")
+        if not contents.startswith(b"%PDF-"):
+            # The extension / Content-Type are client-controlled; check the real file signature
+            raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF")
 
         result = await db.execute(
             select(Application)
             .options(
-                selectinload(Application.drive),
+                selectinload(Application.drive).selectinload(PlacementDrive.company),
             )
             .where(Application.id == application_id)
         )
         app = result.scalar_one_or_none()
         if not app:
             raise HTTPException(status_code=404, detail="Application not found")
+        if app.status != "selected":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Offer letters can only be uploaded for selected candidates (current status: '{app.status}')",
+            )
 
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         filename = f"{application_id}.pdf"
@@ -104,6 +128,15 @@ class OfferService:
         if app.offer_letter_status != "uploaded":
             raise HTTPException(status_code=400, detail=f"Offer is not in uploaded state (current: {app.offer_letter_status})")
 
+        # Enforce the acceptance deadline set when the TPO released the offer
+        deadline_raw = ((app.extra_metadata or {}).get("offer_release") or {}).get("acceptance_deadline")
+        if deadline_raw:
+            try:
+                if date.today() > date.fromisoformat(str(deadline_raw)[:10]):
+                    raise HTTPException(status_code=400, detail="The acceptance deadline for this offer has passed")
+            except ValueError:
+                pass
+
         app.offer_letter_status = "accepted"
         app.offer_accepted_at = utcnow()
         app.updated_at = utcnow()
@@ -139,6 +172,8 @@ class OfferService:
             raise HTTPException(status_code=404, detail="Application not found")
         if app.student_id != student_id:
             raise HTTPException(status_code=403, detail="Not authorized")
+        if app.offer_letter_status != "accepted":
+            raise HTTPException(status_code=400, detail="You must accept the offer before confirming a joining date")
         app.offer_joining_confirmed = True
         app.offer_joining_date_confirmed = joining_date
         app.updated_at = utcnow()

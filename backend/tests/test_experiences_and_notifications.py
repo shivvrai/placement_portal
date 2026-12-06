@@ -62,9 +62,15 @@ async def test_submit_and_upvote_experience(client: AsyncClient, seed_student, d
     exp_id = exp_data["id"]
 
     # Upvote the experience
-    upvote_res = await client.post(f"/api/v1/experiences/{exp_id}/upvote")
+    upvote_res = await client.post(f"/api/v1/experiences/{exp_id}/upvote", headers=auth_headers(user))
     assert upvote_res.status_code == 200
     assert upvote_res.json()["upvotes"] == 1
+
+    # Same user cannot upvote twice; anonymous upvotes are rejected
+    dup_res = await client.post(f"/api/v1/experiences/{exp_id}/upvote", headers=auth_headers(user))
+    assert dup_res.status_code == 409
+    anon_res = await client.post(f"/api/v1/experiences/{exp_id}/upvote")
+    assert anon_res.status_code in (401, 403)
 
     # Verify in list
     list_res = await client.get(f"/api/v1/experiences?company=Atlassian")

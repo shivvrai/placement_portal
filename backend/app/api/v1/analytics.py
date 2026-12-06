@@ -103,6 +103,8 @@ async def get_curriculum_gaps(
     current_user: User = Depends(_tpo_or_faculty),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.core.scoping import scoped_department_code
+    department_code = await scoped_department_code(db, current_user, department_code)
     return await analytics_service.get_curriculum_gaps(db, department_code, semester_number)
 
 
@@ -112,6 +114,8 @@ async def get_department_overview(
     current_user: User = Depends(_tpo_or_faculty),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.core.scoping import scoped_department_code
+    department_code = await scoped_department_code(db, current_user, department_code)
     return await analytics_service.get_department_overview(db, department_code)
 
 

@@ -77,6 +77,24 @@ class CohortResponse(BaseModel):
     is_archived: bool
 
 
+def _skill_matches(required: str, have: str) -> bool:
+    """Whole-word skill match.
+
+    The previous substring test (`req in k or k in req`) made "java" match "javascript"
+    and a one-letter skill like "r" or "c" match almost anything ("machine learning").
+    """
+    import re
+    required, have = required.strip().lower(), have.strip().lower()
+    if not required or not have:
+        return False
+    if required == have:
+        return True
+    shorter, longer = (required, have) if len(required) <= len(have) else (have, required)
+    if len(shorter) < 3:
+        return False
+    return re.search(r"(?<![a-z0-9+#])" + re.escape(shorter) + r"(?![a-z0-9+#])", longer) is not None
+
+
 @router.post("/cohorts/query", response_model=QueryResponse)
 async def query_students(
     query: CohortQuery,
@@ -111,12 +129,8 @@ async def query_students(
 
     if query.graduation_year is not None:
         # Assuming 4-year degree: admission_year = graduation_year - 4
-        stmt = stmt.where(
-            or_(
-                Student.admission_year == query.graduation_year - 4,
-                Student.admission_year == query.graduation_year,
-            )
-        )
+        # (The old OR admission_year == graduation_year matched first-year students too.)
+        stmt = stmt.where(Student.admission_year == query.graduation_year - 4)
 
     result = await db.execute(stmt)
     all_students = result.unique().scalars().all()
@@ -157,7 +171,7 @@ async def query_students(
             missing_must = False
             for req in norm_must_have:
                 # Direct match or partial match
-                has_req = any(req in k or k in req for k in s_skills_map.keys())
+                has_req = any(_skill_matches(req, k) for k in s_skills_map.keys())
                 if not has_req:
                     missing_must = True
                     break
@@ -167,7 +181,7 @@ async def query_students(
         # Any-of skills check
         if norm_any_of:
             has_any = any(
-                any(req in k or k in req for k in s_skills_map.keys())
+                any(_skill_matches(req, k) for k in s_skills_map.keys())
                 for req in norm_any_of
             )
             if not has_any:
@@ -269,6 +283,17 @@ async def list_cohorts(
     ]
 
 
+def _csv_safe(value) -> str:
+    """Neutralise spreadsheet formula injection (cells starting with = + - @ tab CR).
+
+    Names, skills, etc. are student-controlled; opened in Excel, '=HYPERLINK(...)' would execute.
+    """
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 @router.get("/cohorts/{cohort_id}/export")
 async def export_cohort_csv(
     cohort_id: uuid.UUID,
@@ -323,8 +348,10 @@ async def export_cohort_csv(
         phone_str = s.user.phone if (s.user and s.user.phone) else "N/A"
 
         writer.writerow([
-            s.roll_number, full_name, email, dept,
-            cgpa_str, skills_str, status_str, phone_str
+            _csv_safe(v) for v in (
+                s.roll_number, full_name, email, dept,
+                cgpa_str, skills_str, status_str, phone_str,
+            )
         ])
 
     csv_content = output.getvalue()

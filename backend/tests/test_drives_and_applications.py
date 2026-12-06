@@ -438,7 +438,7 @@ async def test_digital_offer_letter_release_and_student_response(
         "ctc_fixed_lpa": 15.0,
         "ctc_bonus_lpa": 3.5,
         "joining_date": "2027-01-15",
-        "acceptance_deadline": "2026-12-31",
+        "acceptance_deadline": "2099-12-31",
         "offer_reference_number": "DOI-2026-001",
         "remarks": "Welcome to DigitalOffersInc!",
     }

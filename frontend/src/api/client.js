@@ -64,6 +64,8 @@ api.interceptors.response.use(
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
         }).then(token => {
+          // Mark as retried so a second 401 doesn't start another refresh cycle
+          originalRequest._retry = true;
           originalRequest.headers.Authorization = `Bearer ${token}`;
           return api(originalRequest);
         });
@@ -90,7 +92,12 @@ api.interceptors.response.use(
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
         localStorage.removeItem('mock_role');
-        window.location.href = '/login';
+        // Don't bounce visitors off public pages (e.g. shared portfolios) or reload /login itself
+        const path = window.location.pathname;
+        const isPublicPage = path === '/login' || path.startsWith('/portfolio') || path.startsWith('/reset-password');
+        if (!isPublicPage) {
+          window.location.href = '/login';
+        }
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;

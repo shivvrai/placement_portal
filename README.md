@@ -302,6 +302,12 @@ For quick testing and evaluation, the database is pre-seeded with accounts for e
 
 *(Additional synthetic students across departments use `@demo.ccip`, e.g., `divya.gupta.cs1@demo.ccip`, all with password `student123`)*
 
+> **Production note:** these demo accounts exist only in development (`DEBUG=true`) or when `ALLOW_DEMO_SEED=true`.
+> With `DEBUG=false` the demo data is not seeded, any existing account still using one of these published passwords is
+> locked on startup, and the login page hides the demo panel (set `VITE_SHOW_DEMO_ACCOUNTS=true` to show it).
+> Create the first admin with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`. Recruiter sign-ups must be
+> approved by an admin (User Management → *Approve recruiter*), which links them to their company.
+
 ---
 
 ## 📖 API Documentation

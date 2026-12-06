@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from app.core.security import hash_password
+
+WEAK_PASSWORDS = {"student123", "password", "password123", "12345678", "123456789", "changeme", "welcome123"}
 from app.models.user import User, Student, Department
 from app.models.skill import Skill, StudentSkill
 
@@ -257,7 +259,8 @@ async def preview_student_migration(file_bytes: bytes, filename: str, db: AsyncS
         "missing_required_columns": missing_required,
         "detected_columns": col_mapping,
         "preview_sample": preview_rows,
-        "default_password": "student123",
+        # No shared default any more: each new account gets its own random password
+        "default_password": None,
     }
 
 
@@ -267,10 +270,23 @@ async def execute_student_migration(
     file_bytes: bytes,
     filename: str,
     db: AsyncSession,
-    default_password: str = "student123",
+    default_password: Optional[str] = None,
     conflict_strategy: str = "skip",
 ) -> Dict[str, Any]:
-    """Imports verified student records, provisions accounts, and returns credentials sheet."""
+    """Imports verified student records, provisions accounts, and returns credentials sheet.
+
+    If default_password is empty, every new account gets its own random temporary password
+    (previously all imported students shared the publicly known 'student123').
+    """
+    import asyncio
+
+    default_password = (default_password or "").strip() or None
+    if default_password is not None:
+        if len(default_password) < 8 or default_password.lower() in WEAK_PASSWORDS:
+            raise ValueError(
+                "Default password must be at least 8 characters and not a common password; "
+                "leave it blank to auto-generate a unique password per student"
+            )
     df = parse_spreadsheet(file_bytes, filename)
 
     col_mapping = {}
@@ -288,7 +304,7 @@ async def execute_student_migration(
     depts_res = await db.execute(select(Department))
     dept_map = {d.code.upper(): d for d in depts_res.scalars().all()}
 
-    pwd_hash = hash_password(default_password)
+    shared_hash = await asyncio.to_thread(hash_password, default_password) if default_password else None
 
     imported_credentials = []
     new_imported_count = 0
@@ -434,7 +450,9 @@ async def execute_student_migration(
             email = f"{roll_lower}_{secrets.token_hex(2)}@ccip.edu"
         existing_emails.add(email)
 
-        # Create User
+        # Create User (unique random password unless the admin chose one)
+        temp_password = default_password or secrets.token_urlsafe(9)
+        pwd_hash = shared_hash or await asyncio.to_thread(hash_password, temp_password)
         user = User(
             email=email,
             password_hash=pwd_hash,
@@ -488,7 +506,7 @@ async def execute_student_migration(
             "name": name,
             "email": email,
             "department": dept.code,
-            "temporary_password": default_password,
+            "temporary_password": temp_password,
             "status": "New Student Provisioned",
             "login_url": "/login"
         })
@@ -501,7 +519,8 @@ async def execute_student_migration(
         "updated_count": updated_count,
         "skipped_count": skipped_count,
         "conflict_strategy_applied": conflict_strategy,
-        "default_password": default_password,
+        "default_password": default_password,  # None => unique per-student passwords (see credentials)
+        "passwords_auto_generated": default_password is None,
         "credentials": imported_credentials,
     }
 

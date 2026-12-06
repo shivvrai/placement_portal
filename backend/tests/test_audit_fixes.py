@@ -516,3 +516,51 @@ async def test_deep_submission_review_fixes(
     stats = await exam_upload_service.get_upload_stats(db, up.id)
     assert stats["subject_averages"]["Math"] == 37.75
     assert "distribution" in stats
+
+
+
+async def test_recruiter_registration_requires_admin_approval(client: AsyncClient, db: AsyncSession):
+    import os
+    email = f"hr_{uuid.uuid4().hex[:6]}@corp.com"
+    res = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": "Password123!",
+            "first_name": "Hiring",
+            "last_name": "Manager",
+            "role": "recruiter",
+            "invite_code": os.environ.get("RECRUITER_INVITE_CODE", "RECRUIT2024"),
+        },
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["is_active"] is False
+
+    login = await client.post("/api/v1/auth/login", json={"email": email, "password": "Password123!"})
+    assert login.status_code == 403
+    assert "pending" in login.json()["detail"].lower()
+
+    admin = User(
+        id=uuid.uuid4(), email=f"admin_{uuid.uuid4().hex[:6]}@ccip.edu",
+        password_hash=hash_password("AdminPass123!"), role="admin",
+        first_name="Ad", last_name="Min", is_active=True,
+    )
+    comp = Company(name=f"ApproveCorp-{uuid.uuid4().hex[:6]}", industry="Tech")
+    db.add_all([admin, comp])
+    await db.commit()
+
+    recruiter_id = res.json()["id"]
+    # Plain activation without a company is refused
+    act = await client.patch(
+        f"/api/v1/admin/users/{recruiter_id}/status", params={"is_active": True}, headers=auth_headers(admin)
+    )
+    assert act.status_code == 400
+
+    appr = await client.post(
+        f"/api/v1/admin/users/{recruiter_id}/approve-recruiter",
+        json={"company_id": str(comp.id)}, headers=auth_headers(admin),
+    )
+    assert appr.status_code == 200, appr.text
+
+    login2 = await client.post("/api/v1/auth/login", json={"email": email, "password": "Password123!"})
+    assert login2.status_code == 200

@@ -45,6 +45,17 @@ ALLOWED_TYPES = {
 MAX_SIZE_BYTES = settings.MAX_RESUME_SIZE_MB * 1024 * 1024
 
 
+CONSENT_REQUIRED_DETAIL = (
+    "Resume analysis requires your consent. Enable 'Allow resume analysis' in your "
+    "profile's Data Privacy & Consent settings, then try again."
+)
+
+
+def _require_resume_consent(student: Student) -> None:
+    if not student.consent_resume_analysis:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=CONSENT_REQUIRED_DETAIL)
+
+
 def _get_upload_path(student_id: uuid.UUID, ext: str) -> Path:
     upload_dir = Path(settings.UPLOAD_DIR) / "resumes"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +73,12 @@ async def _run_parse_pipeline(
     try:
         from app.main import app
         from app.core.database import get_db, AsyncSessionLocal
+
+        async with AsyncSessionLocal() as check_db:
+            st = await check_db.get(Student, student_id)
+            if st is not None and not st.consent_resume_analysis:
+                logger.info("Skipping resume parse for %s: consent withdrawn", student_id)
+                return
 
         if get_db in getattr(app, "dependency_overrides", {}):
             override_gen = app.dependency_overrides[get_db]()
@@ -130,19 +147,39 @@ async def upload_resume(
             detail=f"File too large. Max {settings.MAX_RESUME_SIZE_MB} MB",
         )
 
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty")
+
+    # Only students have a resume; previously any role could write files to disk here
+    student_result = await db.execute(select(Student).where(Student.id == current_user.id))
+    student = student_result.scalar_one_or_none()
+    if not student:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only students can upload a resume",
+        )
+    # Uploading triggers NLP analysis, so the student's consent setting must be honoured
+    _require_resume_consent(student)
+
     ext = ALLOWED_TYPES[content_type]
     file_path = _get_upload_path(current_user.id, ext)
+
+    # Remove a previous resume saved under a different extension so stale files don't linger
+    for old_ext in set(ALLOWED_TYPES.values()) - {ext}:
+        stale = file_path.with_suffix(old_ext)
+        try:
+            if stale.exists():
+                stale.unlink()
+        except OSError:
+            pass
 
     # Save file
     file_path.write_bytes(content)
 
     # Update student.resume_url immediately
-    student_result = await db.execute(select(Student).where(Student.id == current_user.id))
-    student = student_result.scalar_one_or_none()
-    if student:
-        student.resume_url = str(file_path)
-        student.resume_parsed = False  # mark as pending
-        await db.commit()
+    student.resume_url = str(file_path)
+    student.resume_parsed = False  # mark as pending
+    await db.commit()
 
     # Kick off NLP in background
     background_tasks.add_task(
@@ -244,6 +281,7 @@ async def reparse_resume(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No resume uploaded yet",
         )
+    _require_resume_consent(student)
 
     file_path = Path(student.resume_url)
     if not file_path.exists():
@@ -312,7 +350,8 @@ async def compute_ats_score(
     if not resume_text:
         student_res = await db.execute(select(Student).where(Student.id == current_user.id))
         student = student_res.scalar_one_or_none()
-        if student and student.resume_url:
+        # Only analyse the stored resume file if the student consented (text they paste is fine)
+        if student and student.resume_url and student.consent_resume_analysis:
             p = Path(student.resume_url)
             if p.exists():
                 try:
@@ -346,7 +385,10 @@ async def compute_ats_score(
             if student.internships:
                 exp_strs = [f"• {exp.role} at {exp.company_name}: {exp.description or ''}" for exp in student.internships]
                 parts.append("Experience\n" + "\n".join(exp_strs))
-            parts.append(f"Education\nB.Tech in Engineering with CGPA {student.cgpa or 8.0}")
+            if student.cgpa is not None:
+                parts.append(f"Education\nB.Tech in Engineering with CGPA {float(student.cgpa):.2f}")
+            else:
+                parts.append("Education\nB.Tech in Engineering")
             resume_text = "\n\n".join(parts)
 
     if not resume_text:

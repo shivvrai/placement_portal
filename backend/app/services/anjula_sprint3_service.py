@@ -392,6 +392,9 @@ async def verify_document(db: AsyncSession, doc_id: uuid.UUID, verifier_id: uuid
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if not doc.is_shared_with_tpo:
+        # TPOs only see shared documents; they must not act on private ones by guessing IDs
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc.is_verified = True
     doc.verified_by = verifier_id
     doc.verified_at = _utcnow()

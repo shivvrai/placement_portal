@@ -388,6 +388,17 @@ async def test_resume_upload_and_preview_skills(client: AsyncClient, seed_depart
         "file": ("resume.txt", resume_text.encode("utf-8"), "text/plain")
     }
 
+    # Without consent, resume analysis is refused
+    no_consent = await client.post("/api/v1/resume/upload", files=files, headers=auth_headers(user))
+    assert no_consent.status_code == 403
+
+    consent = await client.patch(
+        "/api/v1/students/me/consent",
+        json={"consent_resume_analysis": True},
+        headers=auth_headers(user),
+    )
+    assert consent.status_code == 200
+
     res = await client.post(
         "/api/v1/resume/upload",
         files=files,

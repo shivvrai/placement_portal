@@ -63,8 +63,9 @@ class ShortlistingService:
 
         if criteria.eligible_departments:
             student_dept = student.department.code if student.department else None
-            if student_dept and student_dept.upper() not in [d.upper() for d in criteria.eligible_departments]:
-                fail_reasons.append(f'Dept {student_dept} not eligible')
+            # A student with no department must not silently pass a department filter
+            if not student_dept or student_dept.upper() not in [d.upper() for d in criteria.eligible_departments]:
+                fail_reasons.append(f'Dept {student_dept or "unknown"} not eligible')
             else:
                 pass_reasons.append(f'Dept eligible')
 
@@ -191,7 +192,11 @@ class ShortlistingService:
                 'criteria_used': criteria.model_dump(), 'preview_pass': would_shortlist[:20], 'preview_fail': would_skip[:20]}
 
     async def manual_override(self, application_id, new_status, reason, tpo_user_id, db, drive_id=None):
-        stmt = select(Application).where(Application.id == application_id)
+        stmt = (
+            select(Application)
+            .where(Application.id == application_id)
+            .options(selectinload(Application.drive).selectinload(PlacementDrive.company))
+        )
         if drive_id is not None:
             # Prevent overriding an application that belongs to a different drive
             stmt = stmt.where(Application.drive_id == drive_id)
@@ -203,6 +208,9 @@ class ShortlistingService:
         app.status = new_status
         app.updated_at = utcnow()
         app.extra_metadata = {**(app.extra_metadata or {}), 'manual_override': {'by': str(tpo_user_id), 'old_status': old_status, 'new_status': new_status, 'reason': reason}}
+        if old_status != new_status and 'selected' in (old_status, new_status):
+            from app.services.drive_service import sync_placement_outcome
+            await sync_placement_outcome(db, app)
         await db.flush()
         await record_audit_event(db=db, actor_id=tpo_user_id, event_type='APPLICATION_STATUS_CHANGE',
             resource_type='Application', resource_id=str(application_id),

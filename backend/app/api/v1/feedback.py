@@ -98,6 +98,14 @@ async def submit_response(
 ):
     survey = await svc.get_survey(db, survey_id)
     student_id = None if survey.is_anonymous else current_user.id
+    if survey.is_anonymous:
+        # Anonymous responses carry no student_id, so the service's duplicate check could not
+        # work and one student could submit unlimited times. Record participation separately.
+        from app.models.system import register_upvote
+        await register_upvote(
+            db, current_user.id, "survey_submission", survey_id,
+            conflict_detail="Already submitted a response for this survey",
+        )
     await svc.submit_survey_response(db, survey_id, student_id, data)
     return MessageResponse(message="Survey response submitted successfully")
 

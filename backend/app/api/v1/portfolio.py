@@ -77,7 +77,8 @@ def _build_public_portfolio(student: Student) -> PublicPortfolioResponse:
         if low not in seen:
             seen.add(low)
             all_skills.append(s_name)
-            if getattr(ss, "is_verified", False) or ss.source in ("resume_verified", "assessment_verified") or (ss.confidence and ss.confidence >= 0.8):
+            # Only genuinely verified skills count; a high self-reported confidence is not verification
+            if getattr(ss, "is_verified", False) or ss.source in ("resume_verified", "assessment_verified"):
                 verified_skills.append(s_name)
 
     # Format projects

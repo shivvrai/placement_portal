@@ -326,6 +326,13 @@ export const tpoApi = {
   inviteCohortToDrive: (cohortId, driveId) =>
     api.post(`/tpo/cohorts/${cohortId}/invite-to-drive`, null, { params: { drive_id: driveId } }),
   archiveCohort: (cohortId) => api.delete(`/tpo/cohorts/${cohortId}`),
+  // Credential verification (students can no longer self-verify)
+  getStudentCertifications: (studentId) => api.get(`/students/${studentId}/certifications`),
+  getStudentExperience: (studentId) => api.get(`/students/${studentId}/experience`),
+  verifyCertification: (studentId, certId, isVerified = true) =>
+    api.patch(`/students/${studentId}/certifications/${certId}/verify`, { is_verified: isVerified }),
+  verifyExperience: (studentId, expId, isVerified = true) =>
+    api.patch(`/students/${studentId}/experience/${expId}/verify`, { is_verified: isVerified }),
 };
 
 
@@ -464,9 +471,10 @@ export const adminApi = {
   previewStudents: (formData) => api.post('/admin/migration/students/preview', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   }),
-  commitStudents: (formData, defaultPassword = 'student123', conflictStrategy = 'skip') =>
+  commitStudents: (formData, defaultPassword = '', conflictStrategy = 'skip') =>
     api.post('/admin/migration/students/commit', formData, {
-      params: { default_password: defaultPassword, conflict_strategy: conflictStrategy },
+      // Empty password => backend generates a unique random password per student
+      params: { ...(defaultPassword ? { default_password: defaultPassword } : {}), conflict_strategy: conflictStrategy },
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
 };

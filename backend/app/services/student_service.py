@@ -474,7 +474,6 @@ async def create_student_certification(
     issuer_val = data.issuing_organization or data.issuer or ""
     issue_date_val = data.issue_date or data.issued_date
     expiry_date_val = data.expiration_date or data.expiry_date
-    is_ver = data.verified if data.verified is not None else data.is_verified
 
     cert = Certification(
         student_id=student_id,
@@ -486,7 +485,8 @@ async def create_student_certification(
         credential_url=data.credential_url,
         certificate_image_url=data.certificate_image_url,
         skills_covered=data.skills_covered or [],
-        is_verified=bool(is_ver),
+        # Students cannot self-verify; only TPO/admin can (see set_certification_verified)
+        is_verified=False,
     )
     db.add(cert)
     await db.commit()
@@ -528,9 +528,9 @@ async def update_student_certification(
         cert.certificate_image_url = data.certificate_image_url
     if data.skills_covered is not None:
         cert.skills_covered = data.skills_covered
-    is_ver = data.verified if data.verified is not None else data.is_verified
-    if is_ver is not None:
-        cert.is_verified = bool(is_ver)
+    # Any edit by the student invalidates a previous verification; client-sent
+    # is_verified/verified values are ignored.
+    cert.is_verified = False
 
     await db.commit()
     await db.refresh(cert)
@@ -574,7 +574,6 @@ async def create_student_experience(
     """Create a new work experience entry for student with stipend & verification."""
     comp = data.company or data.company_name or "Company"
     skills = data.skills_used or data.technologies or []
-    is_ver = data.verified if data.verified is not None else data.is_verified
 
     exp = Internship(
         student_id=student_id,
@@ -590,7 +589,8 @@ async def create_student_experience(
         stipend_monthly=data.stipend_monthly,
         offer_letter_url=data.offer_letter_url,
         completion_certificate_url=data.completion_certificate_url,
-        is_verified=bool(is_ver),
+        # Students cannot self-verify; only TPO/admin can (see set_experience_verified)
+        is_verified=False,
     )
     db.add(exp)
     await db.commit()
@@ -638,10 +638,41 @@ async def update_student_experience(
         exp.offer_letter_url = data.offer_letter_url
     if data.completion_certificate_url is not None:
         exp.completion_certificate_url = data.completion_certificate_url
-    is_ver = data.verified if data.verified is not None else data.is_verified
-    if is_ver is not None:
-        exp.is_verified = bool(is_ver)
+    # Any edit by the student invalidates a previous verification
+    exp.is_verified = False
 
+    await db.commit()
+    await db.refresh(exp)
+    return exp
+
+
+async def set_certification_verified(
+    db: AsyncSession, student_id: uuid.UUID, cert_id: uuid.UUID, verified: bool
+) -> Certification:
+    """TPO/admin marks a student's certification as verified (or revokes it)."""
+    res = await db.execute(
+        select(Certification).where(Certification.id == cert_id, Certification.student_id == student_id)
+    )
+    cert = res.scalar_one_or_none()
+    if not cert:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certification not found")
+    cert.is_verified = bool(verified)
+    await db.commit()
+    await db.refresh(cert)
+    return cert
+
+
+async def set_experience_verified(
+    db: AsyncSession, student_id: uuid.UUID, exp_id: uuid.UUID, verified: bool
+) -> Internship:
+    """TPO/admin marks a student's internship / work experience as verified (or revokes it)."""
+    res = await db.execute(
+        select(Internship).where(Internship.id == exp_id, Internship.student_id == student_id)
+    )
+    exp = res.scalar_one_or_none()
+    if not exp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Work experience not found")
+    exp.is_verified = bool(verified)
     await db.commit()
     await db.refresh(exp)
     return exp

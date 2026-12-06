@@ -64,6 +64,13 @@ export default function TPOStudents() {
   const [cohortDesc, setCohortDesc] = useState('');
   const [savingCohort, setSavingCohort] = useState(false);
 
+  // Credential verification modal
+  const [verifyStudent, setVerifyStudent] = useState(null);
+  const [verifyCerts, setVerifyCerts] = useState([]);
+  const [verifyExps, setVerifyExps] = useState([]);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyBusyId, setVerifyBusyId] = useState(null);
+
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [drives, setDrives] = useState([]);
   const [selectedDriveId, setSelectedDriveId] = useState('');
@@ -221,6 +228,44 @@ export default function TPOStudents() {
       alert(`UMS sync failed: ${err.response?.data?.detail || err.message}`);
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  // Credential verification
+  const openVerifyModal = async (student) => {
+    setVerifyStudent(student);
+    setVerifyCerts([]);
+    setVerifyExps([]);
+    setVerifyLoading(true);
+    try {
+      const [certRes, expRes] = await Promise.all([
+        tpoApi.getStudentCertifications(student.id),
+        tpoApi.getStudentExperience(student.id),
+      ]);
+      setVerifyCerts(certRes.data || []);
+      setVerifyExps(expRes.data || []);
+    } catch (err) {
+      alert(`Could not load credentials: ${err.response?.data?.detail || err.message}`);
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
+
+  const toggleVerification = async (kind, item) => {
+    const next = !item.is_verified;
+    try {
+      setVerifyBusyId(item.id);
+      if (kind === 'cert') {
+        const res = await tpoApi.verifyCertification(verifyStudent.id, item.id, next);
+        setVerifyCerts(list => list.map(c => (c.id === item.id ? { ...c, ...res.data } : c)));
+      } else {
+        const res = await tpoApi.verifyExperience(verifyStudent.id, item.id, next);
+        setVerifyExps(list => list.map(x => (x.id === item.id ? { ...x, ...res.data } : x)));
+      }
+    } catch (err) {
+      alert(`Update failed: ${err.response?.data?.detail || err.message}`);
+    } finally {
+      setVerifyBusyId(null);
     }
   };
 
@@ -680,6 +725,14 @@ export default function TPOStudents() {
                             <td style={{ textAlign: 'right' }}>
                               <button
                                 className="btn btn-secondary"
+                                onClick={() => openVerifyModal(s)}
+                                style={{ padding: '2px 8px', fontSize: 11, height: 'auto', marginRight: 4 }}
+                                title="Verify certifications and internships"
+                              >
+                                ✅ Verify
+                              </button>
+                              <button
+                                className="btn btn-secondary"
                                 onClick={() => handleSyncUMS(s)}
                                 disabled={syncingId === s.id}
                                 style={{ padding: '2px 8px', fontSize: 11, height: 'auto' }}
@@ -874,6 +927,82 @@ export default function TPOStudents() {
           >
             ✕ Deselect
           </button>
+        </div>
+      )}
+
+      {/* ─── MODAL: VERIFY CREDENTIALS ──────────────────────────────── */}
+      {verifyStudent && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.65)',
+            zIndex: 1000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 'var(--space-4)',
+          }}
+          onClick={() => setVerifyStudent(null)}
+        >
+          <div
+            className="card"
+            style={{ width: '100%', maxWidth: 620, maxHeight: '80vh', overflowY: 'auto', padding: 'var(--space-6)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ fontSize: 'var(--font-size-lg)', fontWeight: 700, marginBottom: 4 }}>
+              Verify Credentials — {verifyStudent.first_name} {verifyStudent.last_name}
+            </h3>
+            <p style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-secondary)', marginBottom: 'var(--space-4)' }}>
+              Only placement staff can mark items as verified. A student editing an item resets its verification.
+            </p>
+
+            {verifyLoading ? (
+              <div style={{ padding: 'var(--space-6)', textAlign: 'center', color: 'var(--text-muted)' }}>Loading…</div>
+            ) : (
+              [
+                { kind: 'cert', title: 'Certifications', items: verifyCerts,
+                  label: (c) => `${c.name || c.title} — ${c.issuing_organization || c.issuer || ''}`,
+                  link: (c) => c.credential_url },
+                { kind: 'exp', title: 'Internships / Work Experience', items: verifyExps,
+                  label: (x) => `${x.role} @ ${x.company || x.company_name}`,
+                  link: (x) => x.completion_certificate_url || x.offer_letter_url },
+              ].map(group => (
+                <div key={group.kind} style={{ marginBottom: 'var(--space-4)' }}>
+                  <h4 style={{ fontSize: 'var(--font-size-sm)', fontWeight: 700, marginBottom: 'var(--space-2)' }}>{group.title}</h4>
+                  {group.items.length === 0 ? (
+                    <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)' }}>None added.</div>
+                  ) : group.items.map(item => (
+                    <div
+                      key={item.id}
+                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 0', borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.08))' }}
+                    >
+                      <div style={{ fontSize: 'var(--font-size-sm)' }}>
+                        {group.label(item)}
+                        {/^https?:\/\//i.test(group.link(item) || '') && (
+                          <a href={group.link(item)} target="_blank" rel="noopener noreferrer" style={{ marginLeft: 6, fontSize: 11 }}>
+                            proof ↗
+                          </a>
+                        )}
+                      </div>
+                      <button
+                        className={item.is_verified ? 'btn btn-secondary' : 'btn btn-primary'}
+                        disabled={verifyBusyId === item.id}
+                        onClick={() => toggleVerification(group.kind, item)}
+                        style={{ padding: '2px 10px', fontSize: 11, height: 'auto', whiteSpace: 'nowrap' }}
+                      >
+                        {verifyBusyId === item.id ? '…' : item.is_verified ? 'Revoke' : 'Mark verified'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ))
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setVerifyStudent(null)}>Close</button>
+            </div>
+          </div>
         </div>
       )}
 

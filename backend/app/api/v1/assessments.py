@@ -19,7 +19,7 @@ from app.schemas.assessment import (
     AssessmentResultResponse,
     AssessmentHistoryItemResponse
 )
-from app.services.assessment_engine import create_assessment_session, submit_assessment
+from app.services.assessment_engine import create_assessment_session, submit_assessment, ASSESSMENT_TIME_LIMIT_MINUTES
 from app.services.notification_service import NotificationService
 from app.core.config import get_settings
 import redis.asyncio as aioredis
@@ -27,7 +27,6 @@ import redis.asyncio as aioredis
 
 router = APIRouter(prefix="/assessments", tags=["Assessments"])
 
-ASSESSMENT_TIME_LIMIT_MINUTES = 30
 
 
 @router.post("/start", response_model=AssessmentSessionResponse)

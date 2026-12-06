@@ -19,6 +19,12 @@ export default function UserManagement() {
   const [uploadFile, setUploadFile] = useState(null);
   const [uploading, setUploading] = useState(false);
 
+  // Recruiter approval
+  const [approveTarget, setApproveTarget] = useState(null);
+  const [companies, setCompanies] = useState([]);
+  const [approveCompanyId, setApproveCompanyId] = useState(null);
+  const [approving, setApproving] = useState(false);
+
   const fetchUsers = async (p = 1, searchOverride = searchText, roleOverride = roleFilter) => {
     setLoading(true);
     try {
@@ -54,7 +60,33 @@ export default function UserManagement() {
       await api.patch(`/admin/users/${userId}/status?is_active=${isActive}`);
       fetchUsers(page);
       message.success('Status updated');
-    } catch(e) { message.error("Failed"); }
+    } catch(e) { message.error(e.response?.data?.detail || "Failed"); }
+  };
+
+  const openApproveRecruiter = async (record) => {
+    setApproveTarget(record);
+    setApproveCompanyId(record.company_id || null);
+    try {
+      const res = await api.get('/admin/companies');
+      setCompanies(res.data || []);
+    } catch (e) {
+      message.error('Failed to load companies');
+    }
+  };
+
+  const handleApproveRecruiter = async () => {
+    if (!approveTarget || !approveCompanyId) return;
+    setApproving(true);
+    try {
+      await api.post(`/admin/users/${approveTarget.id}/approve-recruiter`, { company_id: approveCompanyId });
+      message.success('Recruiter approved');
+      setApproveTarget(null);
+      fetchUsers(page);
+    } catch (e) {
+      message.error(e.response?.data?.detail || 'Approval failed');
+    } finally {
+      setApproving(false);
+    }
   };
 
   const handleResetPassword = (userId) => {
@@ -160,7 +192,12 @@ export default function UserManagement() {
        <Switch checked={val} onChange={(checked) => handleStatusChange(record.id, checked)} />
     )},
     { title: 'Actions', render: (_, record) => (
-       <Button type="link" onClick={() => handleResetPassword(record.id)}>Generate Reset Link</Button>
+       <Space>
+         {record.role === 'recruiter' && (record.pending_approval || !record.company_id) && (
+           <Button type="primary" size="small" onClick={() => openApproveRecruiter(record)}>Approve recruiter</Button>
+         )}
+         <Button type="link" onClick={() => handleResetPassword(record.id)}>Generate Reset Link</Button>
+       </Space>
     )}
   ];
 
@@ -221,6 +258,26 @@ export default function UserManagement() {
             size="small" 
             scroll={{ x: 'max-content', y: 400 }}
          />
+      </Modal>
+      <Modal
+        title={approveTarget ? `Approve recruiter: ${approveTarget.first_name} ${approveTarget.last_name}` : ''}
+        open={!!approveTarget}
+        onCancel={() => setApproveTarget(null)}
+        onOk={handleApproveRecruiter}
+        okText="Approve & link company"
+        okButtonProps={{ disabled: !approveCompanyId, loading: approving }}
+      >
+        <p>{approveTarget?.email}</p>
+        <p>Link this recruiter to the company whose candidates they may see:</p>
+        <Select
+          showSearch
+          style={{ width: '100%' }}
+          placeholder="Select company"
+          value={approveCompanyId}
+          onChange={setApproveCompanyId}
+          optionFilterProp="label"
+          options={companies.map(c => ({ value: c.id, label: c.name }))}
+        />
       </Modal>
     </div>
   );

@@ -12,9 +12,21 @@ services:
         value: 3.12.10
       - key: DEBUG
         value: "false"
+      # Demo data (published passwords) is not seeded when DEBUG=false. Set ALLOW_DEMO_SEED=true
+      # only for a throwaway demo deployment; existing demo passwords are locked otherwise.
       - key: AUTO_SEED
-        value: "true"
+        value: "false"
+      # First administrator account (password: 12+ characters). Set these in the Render dashboard.
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
       - key: SECRET_KEY
+        generateValue: true
+      # Required for staff/recruiter self-registration when DEBUG=false (published defaults are refused)
+      - key: STAFF_INVITE_CODE
+        generateValue: true
+      - key: RECRUITER_INVITE_CODE
         generateValue: true
       - key: DATABASE_URL
         fromDatabase:

@@ -97,15 +97,20 @@ def _heuristic_score(
     skill_score = (weighted_match / total_weight * 100) if total_weight > 0 else 50.0
 
     cgpa_score = 100.0
-    if student_cgpa and job_min_cgpa:
-        if student_cgpa < job_min_cgpa:
+    if job_min_cgpa is not None:
+        if student_cgpa is None:
+            # Unknown CGPA against a CGPA cut-off: don't award full marks
+            cgpa_score = 50.0
+        elif student_cgpa < job_min_cgpa:
             cgpa_score = max(0, 100 - (job_min_cgpa - student_cgpa) * 20)
         else:
             cgpa_score = min(100, 80 + (student_cgpa - job_min_cgpa) * 10)
 
     dept_score = 100.0
-    if eligible_depts and student_dept and student_dept not in eligible_depts:
-        dept_score = 0.0
+    if eligible_depts and student_dept:
+        eligible_upper = {str(d).strip().upper() for d in eligible_depts if d}
+        if eligible_upper and student_dept.strip().upper() not in eligible_upper:
+            dept_score = 0.0
 
     final = skill_score * 0.70 + cgpa_score * 0.20 + dept_score * 0.10
     return round(min(final, 100.0), 1)

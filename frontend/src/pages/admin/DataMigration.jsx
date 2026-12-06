@@ -15,7 +15,7 @@ export default function DataMigration() {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState(null);
-  const [defaultPassword, setDefaultPassword] = useState('student123');
+  const [defaultPassword, setDefaultPassword] = useState(''); // blank => unique random password per student
   const [conflictStrategy, setConflictStrategy] = useState('skip'); // 'skip' | 'update'
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('students');
@@ -294,13 +294,15 @@ export default function DataMigration() {
 
             {/* Default Password Setting */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <label style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Default Initial Password:</label>
+              <label style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Initial Password:</label>
               <input
                 type="text"
                 value={defaultPassword}
                 onChange={(e) => setDefaultPassword(e.target.value)}
                 className="input"
-                style={{ width: '130px', padding: '4px 8px', fontSize: '0.85rem' }}
+                placeholder="Auto-generate per student"
+                title="Leave blank to give every student a unique random password (recommended). A shared password must be 8+ characters."
+                style={{ width: '190px', padding: '4px 8px', fontSize: '0.85rem' }}
               />
             </div>
           </div>
@@ -556,7 +558,9 @@ export default function DataMigration() {
           </h2>
           <div style={{ color: 'var(--text-primary)', fontSize: '0.95rem', marginBottom: '16px', lineHeight: 1.6 }}>
             {importResult.imported_count > 0 && (
-              <div>✓ Successfully provisioned <strong>{importResult.imported_count}</strong> new student account{importResult.imported_count === 1 ? '' : 's'} with default password &ldquo;{importResult.default_password}&rdquo;.</div>
+              <div>✓ Successfully provisioned <strong>{importResult.imported_count}</strong> new student account{importResult.imported_count === 1 ? '' : 's'}{importResult.passwords_auto_generated
+                ? ' with unique temporary passwords — download the credentials sheet to distribute them.'
+                : <> with password &ldquo;{importResult.default_password}&rdquo;.</>}</div>
             )}
             {importResult.updated_count > 0 && (
               <div style={{ color: '#60a5fa', fontWeight: 600 }}>🔄 Updated <strong>{importResult.updated_count}</strong> existing student profile{importResult.updated_count === 1 ? '' : 's'} with latest spreadsheet data.</div>

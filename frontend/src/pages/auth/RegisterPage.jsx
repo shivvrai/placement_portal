@@ -53,6 +53,9 @@ export default function RegisterPage() {
         }
       }
       await authApi.register(payload);
+      if (form.role === 'recruiter') {
+        window.alert('Registration received. A placement administrator must approve your recruiter account and link it to your company before you can sign in.');
+      }
       navigate('/login');
     } catch (err) {
       setError(err.response?.data?.detail || 'Registration failed');

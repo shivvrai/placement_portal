@@ -72,14 +72,18 @@ const DEMO_ROLES = [
   },
 ];
 
+// Demo accounts (with their published passwords) are only offered in development or when
+// VITE_SHOW_DEMO_ACCOUNTS=true; production backends lock these passwords unless ALLOW_DEMO_SEED=true.
+const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true';
+
 export default function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
 
-  // Default to student demo credentials
+  // Default to student demo credentials (only when demo accounts are shown)
   const [selectedRole, setSelectedRole] = useState(DEMO_ROLES[0]);
-  const [email, setEmail] = useState(DEMO_ROLES[0].email);
-  const [password, setPassword] = useState(DEMO_ROLES[0].password);
+  const [email, setEmail] = useState(SHOW_DEMO_ACCOUNTS ? DEMO_ROLES[0].email : '');
+  const [password, setPassword] = useState(SHOW_DEMO_ACCOUNTS ? DEMO_ROLES[0].password : '');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [networkError, setNetworkError] = useState(false);
@@ -215,6 +219,7 @@ export default function LoginPage() {
             </div>
 
             {/* Quick Demo Credential Selector */}
+            {SHOW_DEMO_ACCOUNTS && (
             <div className="demo-panel form-field" style={{ animationDelay: '0.2s' }}>
               <div className="demo-header-row">
                 <span className="demo-label">⚡ 1-Click Demo Accounts</span>
@@ -295,6 +300,7 @@ export default function LoginPage() {
                 </div>
               )}
             </div>
+            )}
 
             {/* Error Banner */}
             {error && (

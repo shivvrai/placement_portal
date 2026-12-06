@@ -7,7 +7,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import select
@@ -19,7 +19,7 @@ from app.core.security import get_current_user, RoleChecker
 from app.core.audit import record_audit_event
 from app.models.placement import Application, PlacementDrive
 from app.models.user import User, Student
-from app.services.offer_service import offer_service
+from app.services.offer_service import offer_service, resolve_offer_letter_path
 from app.api.v1.notifications import create_notification
 
 router = APIRouter(prefix="/offer-letters", tags=["Offer Letters"])
@@ -40,6 +40,16 @@ class ReleaseOfferRequest(BaseModel):
     acceptance_deadline: Optional[date] = Field(None, description="Deadline by which student must accept/decline")
     offer_reference_number: Optional[str] = Field(None, max_length=100)
     remarks: Optional[str] = Field(None, description="Additional TPO notes attached to the offer")
+
+    @model_validator(mode="after")
+    def _check_offer(self):
+        fixed = self.ctc_fixed_lpa or 0
+        bonus = self.ctc_bonus_lpa or 0
+        if fixed + bonus > self.offered_ctc_lpa + 0.01:
+            raise ValueError("ctc_fixed_lpa + ctc_bonus_lpa cannot exceed offered_ctc_lpa")
+        if self.acceptance_deadline and self.acceptance_deadline < date.today():
+            raise ValueError("acceptance_deadline cannot be in the past")
+        return self
 
 
 @router.post("/{application_id}/upload", summary="TPO uploads offer letter PDF")
@@ -76,8 +86,8 @@ async def download_offer_letter(
     if not app.offer_letter_url:
         raise HTTPException(status_code=404, detail="No offer letter uploaded yet")
 
-    file_path = Path(app.offer_letter_url.lstrip("/"))
-    if not file_path.exists():
+    file_path = resolve_offer_letter_path(app.offer_letter_url)
+    if file_path is None:
         raise HTTPException(status_code=404, detail="Offer letter file not found on server")
 
     return FileResponse(
@@ -291,9 +301,9 @@ async def release_offer_letter(
     }
     app.extra_metadata = meta
 
-    # Update student placement_status to 'placed'
-    if app.student and hasattr(app.student, "placement_status"):
-        app.student.placement_status = "placed"
+    # Record the placement so analytics and "placed" filters see it
+    from app.services.drive_service import sync_placement_outcome
+    await sync_placement_outcome(db, app, ctc_lpa=payload.offered_ctc_lpa, role=payload.role_title)
 
     await db.flush()
 

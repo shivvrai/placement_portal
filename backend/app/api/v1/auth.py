@@ -4,8 +4,9 @@ Auth API router — register, login, refresh, me.
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 import hashlib
+import hmac
 import os
 import uuid
 from app.middleware.rate_limit import limiter
@@ -22,10 +23,32 @@ from app.schemas.auth import (
     RegisterRequest, LoginRequest, RefreshRequest,
     TokenResponse, UserResponse, StudentResponse, MessageResponse,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from app.core.config import get_settings
+
+
 class ResetPasswordRequest(BaseModel):
     token: str
-    new_password: str
+    # Same policy as registration (previously any length, even empty, was accepted)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+_DEFAULT_STAFF_CODE = "CCIP-STAFF-2026"
+_DEFAULT_RECRUITER_CODE = "RECRUIT2024"
+
+
+def _invite_code(kind: str) -> str | None:
+    """Return the expected invite code, or None if this kind of self-registration is disabled.
+
+    The default codes are published in the repo/README, so outside DEBUG they are refused:
+    otherwise anyone could self-register as a TPO/faculty/recruiter.
+    """
+    s = get_settings()
+    code = os.environ.get(f"{kind}_INVITE_CODE") or getattr(s, f"{kind}_INVITE_CODE", "")
+    default = _DEFAULT_STAFF_CODE if kind == "STAFF" else _DEFAULT_RECRUITER_CODE
+    if not code or (not s.DEBUG and code == default):
+        return None
+    return code
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -40,9 +63,12 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
             detail="Administrator accounts cannot be self-registered",
         )
 
+    if data.department_code:
+        data.department_code = data.department_code.strip().upper()
+
     if data.role in ("tpo", "faculty", "hod"):
-        expected_staff_code = os.environ.get("STAFF_INVITE_CODE", "CCIP-STAFF-2026")
-        if (data.invite_code or "") != expected_staff_code:
+        expected_staff_code = _invite_code("STAFF")
+        if expected_staff_code is None or not hmac.compare_digest(data.invite_code or "", expected_staff_code):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Invalid invite code for institutional staff registration",
@@ -54,19 +80,30 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
             )
 
     if data.role == "recruiter":
-        expected_code = os.environ.get("RECRUITER_INVITE_CODE", "RECRUIT2024")
-        if (data.invite_code or "") != expected_code:
+        expected_code = _invite_code("RECRUITER")
+        if expected_code is None or not hmac.compare_digest(data.invite_code or "", expected_code):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Invalid invite code for recruiter registration",
             )
         if data.company_id:
             try:
-                uuid.UUID(str(data.company_id))
+                company_uuid = uuid.UUID(str(data.company_id))
             except ValueError:
                 raise HTTPException(status_code=400, detail="Invalid company_id format")
+            from app.models.industry import Company
+            if not await db.get(Company, company_uuid):
+                raise HTTPException(status_code=400, detail="Unknown company_id")
 
     if data.role == "student":
+        # Honour the admin "student self-registration" switch (it previously had no effect)
+        from app.models.system import SystemSetting
+        sys_row = await db.get(SystemSetting, 1)
+        if sys_row and isinstance(sys_row.config, dict) and sys_row.config.get("student_self_reg") is False:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Student self-registration is currently disabled by the administrator",
+            )
         if not data.roll_number or not data.department_code:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -79,8 +116,9 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
                 detail="Roll number already registered",
             )
 
-    # Check if email already exists
-    existing = await db.execute(select(User).where(User.email == data.email))
+    # Check if email already exists (case-insensitive: Foo@x.com and foo@x.com are the same mailbox)
+    data.email = data.email.strip().lower()
+    existing = await db.execute(select(User).where(func.lower(User.email) == data.email))
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -96,10 +134,30 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
         last_name=data.last_name,
         phone=data.phone,
     )
-    if data.role == "recruiter" and data.company_id:
-        user.company_id = uuid.UUID(str(data.company_id))
+    if data.role == "recruiter":
+        # Recruiters get access to a company's candidates, so an administrator must approve
+        # the account (and confirm/link the company) before it can sign in.
+        user.is_active = False
+        if data.company_id:
+            user.company_id = uuid.UUID(str(data.company_id))
     db.add(user)
     await db.flush()  # Get user.id before creating student
+
+    if data.role == "recruiter":
+        from app.api.v1.notifications import create_notification
+        admin_ids = (await db.execute(
+            select(User.id).where(User.role == "admin", User.is_active == True)  # noqa: E712
+        )).scalars().all()
+        for admin_id in admin_ids:
+            await create_notification(
+                db=db,
+                user_id=admin_id,
+                title="Recruiter account awaiting approval",
+                message=f"{user.first_name} {user.last_name} ({user.email}) registered as a recruiter. "
+                        "Approve and link a company in User Management.",
+                type="alert",
+                link="/admin/users",
+            )
 
     # If student, create student profile
     if data.role == "student":
@@ -147,6 +205,8 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
         )
         db.add(faculty)
 
+    await db.commit()
+    await db.refresh(user)
     return user
 
 
@@ -154,7 +214,7 @@ async def register(request: Request, data: RegisterRequest, db: AsyncSession = D
 @limiter.limit("10/minute")
 async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends(get_db)):
     """Authenticate user and return JWT tokens."""
-    result = await db.execute(select(User).where(User.email == data.email))
+    result = await db.execute(select(User).where(func.lower(User.email) == data.email.strip().lower()))
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(data.password, user.password_hash):
@@ -164,10 +224,11 @@ async def login(request: Request, data: LoginRequest, db: AsyncSession = Depends
         )
 
     if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is deactivated",
-        )
+        if user.role == "recruiter" and user.company_id is None:
+            detail = "Your recruiter account is pending administrator approval"
+        else:
+            detail = "Account is deactivated"
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     access_token = create_access_token({"sub": str(user.id), "role": user.role})
     refresh_token = create_refresh_token({"sub": str(user.id)})
@@ -260,9 +321,9 @@ async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(
     result = await db.execute(select(User).where(User.id == user_uuid))
     user = result.scalar_one_or_none()
     
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-        
+    if not user or not user.is_active:
+        raise HTTPException(status_code=404, detail="User not found or inactive")
+
     user.password_hash = hash_password(data.new_password)
     db.add(UsedResetToken(token_hash=token_hash, user_id=user.id))
     await db.commit()

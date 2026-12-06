@@ -76,7 +76,12 @@ async def list_drives(
     db: AsyncSession = Depends(get_db),
 ):
     drives, total = await drive_service.list_drives(
-        db, status_filter=status_filter, page=page, per_page=per_page
+        db,
+        status_filter=status_filter,
+        # Students only see drives they are eligible for (or already applied to)
+        student_id=current_user.id if current_user.role == "student" else None,
+        page=page,
+        per_page=per_page,
     )
 
     # Pre-fetch student skills once for match scoring
@@ -161,11 +166,16 @@ async def get_drive(
     db: AsyncSession = Depends(get_db),
 ):
     drive = await drive_service.get_drive(db, drive_id)
-    counts = await drive_service.get_application_count(db, drive_id)
     has_applied = (
         await drive_service.check_applied(db, current_user.id, drive_id)
         if current_user.role == "student" else False
     )
+    if current_user.role == "student" and not has_applied:
+        profile = await drive_service.get_student_eligibility_profile(db, current_user.id)
+        if not drive_service.check_drive_eligibility(drive, profile)[0]:
+            # Hidden from ineligible students, same as in the list
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Drive not found")
+    counts = await drive_service.get_application_count(db, drive_id)
     return _drive_to_response(drive, counts, has_applied)
 
 

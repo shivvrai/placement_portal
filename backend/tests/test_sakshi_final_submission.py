@@ -145,7 +145,14 @@ class TestTask1RichPortfolioCRUD:
         cert_id = created["id"]
         assert created["name"] == payload["name"]
         assert created["credential_id"] == "AWS-PSA-99128"
-        assert created["is_verified"] is True
+        # Students cannot self-verify: client-sent is_verified is ignored
+        assert created["is_verified"] is False
+        # ...and cannot call the staff verification endpoint
+        res_self_verify = await client.patch(
+            f"/api/v1/students/{user.id}/certifications/{cert_id}/verify",
+            json={"is_verified": True}, headers=headers,
+        )
+        assert res_self_verify.status_code == 403
         assert len(created["skills_covered"]) == 5
 
         # 2. Get certifications list
@@ -194,7 +201,7 @@ class TestTask1RichPortfolioCRUD:
         assert created["company_name"] == "Microsoft India"
         assert created["role"] == "Software Engineering Intern"
         assert float(created["stipend_monthly"]) == 125000.0
-        assert created["is_verified"] is True
+        assert created["is_verified"] is False  # self-verification is ignored
 
         # 2. Get internships
         res_get = await client.get("/api/v1/students/me/internships", headers=headers)
@@ -589,3 +596,34 @@ class TestTask5AlumniMentorshipNetwork:
         )
         assert res_fb.status_code == 200
         assert res_fb.json()["student_rating"] == 5
+
+
+
+@pytest.mark.asyncio
+async def test_tpo_verifies_student_certification_and_edit_resets_it(client: AsyncClient, seed_student, seed_tpo):
+    user, _ = seed_student
+    s_headers = auth_headers(user)
+    t_headers = auth_headers(seed_tpo)
+
+    res = await client.post(
+        "/api/v1/students/me/certifications",
+        json={"name": "CKA", "issuing_organization": "CNCF", "issue_date": "2024-01-01"},
+        headers=s_headers,
+    )
+    assert res.status_code == 201
+    cert_id = res.json()["id"]
+
+    v = await client.patch(
+        f"/api/v1/students/{user.id}/certifications/{cert_id}/verify",
+        json={"is_verified": True}, headers=t_headers,
+    )
+    assert v.status_code == 200
+    assert v.json()["is_verified"] is True
+
+    # Student edits the certification -> verification is reset
+    e = await client.patch(
+        f"/api/v1/students/me/certifications/{cert_id}",
+        json={"credential_id": "CKA-NEW"}, headers=s_headers,
+    )
+    assert e.status_code == 200
+    assert e.json()["is_verified"] is False

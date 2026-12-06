@@ -44,6 +44,7 @@ services:
       SECRET_KEY: ${SECRET_KEY}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ENVIRONMENT: production
+      DEBUG: "false"
     ports:
       - "8000:8000"
     volumes:
@@ -74,6 +75,7 @@ services:
       SECRET_KEY: ${SECRET_KEY}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ENVIRONMENT: production
+      DEBUG: "false"
     volumes:
       - uploads:/app/uploads
     depends_on:

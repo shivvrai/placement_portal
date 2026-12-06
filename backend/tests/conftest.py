@@ -9,6 +9,7 @@ once per session (via setup_db autouse fixture).
 
 import os
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./test_ccip.db"
+os.environ.setdefault("ENABLE_CODE_EXECUTION", "true")  # code-sandbox tests run the judge
 
 import asyncio
 import uuid
@@ -26,6 +27,11 @@ from sqlalchemy.ext.asyncio import (
 from app.core.database import Base, get_db
 from app.core.security import hash_password, create_access_token
 from app.main import app
+from app.middleware.rate_limit import limiter
+
+# Per-IP rate limits (e.g. 5 registrations/minute) would make the suite flaky, since every
+# test request comes from the same client address.
+limiter.enabled = False
 from app.models.user import User, Student, Department
 from app.models.skill import Skill, StudentSkill
 
