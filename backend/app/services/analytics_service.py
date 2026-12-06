@@ -390,20 +390,28 @@ async def get_monthly_trends(db: AsyncSession, academic_year: str = "2025-26") -
                 placed_students_by_m[m_str].add(st_id)
                 offers_by_m[m_str] += 1
 
-    app_q = select(Application.applied_at, Application.status, Application.offer_recorded_at).join(
+    app_q = select(
+        Application.student_id,
+        Application.applied_at,
+        Application.status,
+        Application.offer_recorded_at,
+    ).join(
         PlacementDrive, Application.drive_id == PlacementDrive.id
     )
     if not is_all:
         app_q = app_q.where(PlacementDrive.academic_year == academic_year)
-    for app_dt, app_st, offer_dt in (await db.execute(app_q)).all():
+    has_po_offers = any(offers_by_m.values()) or any(placed_students_by_m.values())
+    for st_id, app_dt, app_st, offer_dt in (await db.execute(app_q)).all():
         if app_dt:
             m_str = app_dt.strftime("%b")
             if m_str in apps_by_m:
                 apps_by_m[m_str] += 1
-        if app_st == "selected" and not any(offers_by_m.values()) and (offer_dt or app_dt):
+        if not has_po_offers and app_st == "selected" and (offer_dt or app_dt):
             m_str = (offer_dt or app_dt).strftime("%b")
             if m_str in offers_by_m:
                 offers_by_m[m_str] += 1
+                if st_id is not None:
+                    placed_students_by_m[m_str].add(st_id)
 
     has_activity = any(len(v) > 0 for v in placed_students_by_m.values()) or any(offers_by_m.values()) or any(apps_by_m.values())
     if has_activity:

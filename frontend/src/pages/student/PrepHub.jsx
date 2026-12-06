@@ -71,9 +71,7 @@ export default function PrepHub() {
           ? (resList.value?.data?.data || resList.value?.data?.items || [])
           : [];
         if (live.length > 0) {
-          const existingTitles = new Set(live.map(l => (l.title || '').toLowerCase()));
-          const extra = FALLBACK_RESOURCES.filter(m => !existingTitles.has(m.title.toLowerCase()));
-          setResources([...live, ...extra]);
+          setResources(live);
         } else {
           setResources(FALLBACK_RESOURCES);
         }

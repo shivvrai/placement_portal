@@ -406,3 +406,113 @@ async def test_business_logic_fixes(
     ns = NotificationService(db, redis_client=None)
     sent_count = await ns.notify_eligible_students_new_drive(ndrive, db)
     assert sent_count >= 1
+
+
+async def test_deep_submission_review_fixes(
+    client: AsyncClient,
+    seed_student,
+    seed_department,
+    seed_tpo,
+    db: AsyncSession,
+):
+    from app.models.exam_upload import ExamUpload, ExamStudentResult
+    from app.models.user import Department
+    from app.services import analytics_service, exam_upload_service
+
+    # 1. Monthly trends counts ALL selected applications across multiple months when PlacementOutcome is empty
+    st1_u, st1 = await _create_user_and_student(db, seed_department.id, cgpa=8.5)
+    st2_u, st2 = await _create_user_and_student(db, seed_department.id, cgpa=8.7)
+    comp = Company(name=f"TrendCorp-{uuid.uuid4().hex[:6]}", industry="Tech")
+    db.add(comp)
+    await db.flush()
+    drv = PlacementDrive(
+        company_id=comp.id,
+        title="Trend Drive",
+        academic_year="2028-29",
+        status="open",
+        created_by=seed_tpo.id,
+    )
+    db.add(drv)
+    await db.flush()
+    db.add_all([
+        Application(
+            student_id=st1.id,
+            drive_id=drv.id,
+            status="selected",
+            applied_at=datetime(2028, 1, 10, 10, 0, 0),
+            offer_recorded_at=datetime(2028, 1, 20, 10, 0, 0),
+        ),
+        Application(
+            student_id=st2.id,
+            drive_id=drv.id,
+            status="selected",
+            applied_at=datetime(2028, 2, 10, 10, 0, 0),
+            offer_recorded_at=datetime(2028, 2, 20, 10, 0, 0),
+        ),
+    ])
+    await db.commit()
+
+    trends = await analytics_service.get_monthly_trends(db, academic_year="2028-29")
+    by_month = {row.month: row for row in trends}
+    assert by_month["Jan"].offers == 1 and by_month["Jan"].placed == 1
+    assert by_month["Feb"].offers == 1 and by_month["Feb"].placed == 1
+
+    # 2. Student dashboard enforces strict case-insensitive department eligibility (DEMO cannot bypass dept filter)
+    demo_dept = Department(code="DEMO", name="Demo Dept")
+    db.add(demo_dept)
+    await db.flush()
+    demo_u, demo_st = await _create_user_and_student(db, demo_dept.id, cgpa=9.5)
+    restricted_drive = PlacementDrive(
+        company_id=comp.id,
+        title="Only CS Lowercase Filter",
+        min_cgpa=6.0,
+        eligible_departments=["cs"],
+        status="open",
+        created_by=seed_tpo.id,
+    )
+    db.add(restricted_drive)
+    await db.commit()
+
+    dash_cs = await client.get("/api/v1/students/me/dashboard", headers=auth_headers(st1_u))
+    assert dash_cs.status_code == 200
+    assert dash_cs.json()["placement_eligibility"]["eligible_open_drives"] >= 1
+
+    dash_demo = await client.get("/api/v1/students/me/dashboard", headers=auth_headers(demo_u))
+    assert dash_demo.status_code == 200
+    assert dash_demo.json()["placement_eligibility"]["eligible_open_drives"] < dash_cs.json()["placement_eligibility"]["eligible_open_drives"]
+
+    # 3. Exam upload stats handles whitespace, negative numbers, and None row_data gracefully
+    up = ExamUpload(
+        id=uuid.uuid4(),
+        title="Edge Exam",
+        uploaded_by=seed_tpo.id,
+        original_filename="edge.csv",
+        file_type="csv",
+        file_path="/tmp/edge.csv",
+        column_headers=["roll_number", "Math", "Total"],
+        rank_column="Total",
+        status="completed",
+    )
+    db.add(up)
+    await db.flush()
+    db.add_all([
+        ExamStudentResult(
+            exam_upload_id=up.id,
+            roll_number="R1",
+            row_data={"roll_number": "R1", "Math": " 80.5 ", "Total": "80.5"},
+        ),
+        ExamStudentResult(
+            exam_upload_id=up.id,
+            roll_number="R2",
+            row_data={"roll_number": "R2", "Math": "-5", "Total": "40"},
+        ),
+        ExamStudentResult(
+            exam_upload_id=up.id,
+            roll_number="R3",
+            row_data=None,
+        ),
+    ])
+    await db.commit()
+    stats = await exam_upload_service.get_upload_stats(db, up.id)
+    assert stats["subject_averages"]["Math"] == 37.75
+    assert "distribution" in stats

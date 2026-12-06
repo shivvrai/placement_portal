@@ -463,9 +463,10 @@ async def seed(create_tables: bool = True):
         )
         db.add(tpo_user)
 
+        faculty_pw_hash = hash_password("faculty123")
         faculty_user = User(
             email="faculty@ccip.edu",
-            password_hash=hash_password("faculty123"),
+            password_hash=faculty_pw_hash,
             role="faculty",
             first_name="Dr. Sharma",
             last_name="HOD",
@@ -473,15 +474,33 @@ async def seed(create_tables: bool = True):
             is_active=True,
         )
         db.add(faculty_user)
+
+        faculty_cs_user = User(
+            email="faculty.cs@ccip.edu",
+            password_hash=faculty_pw_hash,
+            role="faculty",
+            first_name="Dr. Priya",
+            last_name="Agarwal",
+            phone="9876543212",
+            is_active=True,
+        )
+        db.add(faculty_cs_user)
         await db.flush()
 
-        faculty_prof = Faculty(
-            id=faculty_user.id,
-            department_id=departments["CS"].id,
-            designation="Professor & HOD",
-            is_hod=True,
-        )
-        db.add(faculty_prof)
+        db.add_all([
+            Faculty(
+                id=faculty_user.id,
+                department_id=departments["CS"].id,
+                designation="Professor & HOD",
+                is_hod=True,
+            ),
+            Faculty(
+                id=faculty_cs_user.id,
+                department_id=departments["CS"].id,
+                designation="Professor & CS HOD",
+                is_hod=True,
+            ),
+        ])
 
         # ── 4. Students ──────────────────────────────────
         print("  🎓 Students...")
@@ -554,6 +573,20 @@ async def seed(create_tables: bool = True):
             )
             db.add(company)
             companies.append(company)
+        await db.flush()
+
+        # Recruiter demo user linked to Google (matches LoginPage demo card)
+        recruiter_user = User(
+            email="recruiter.google.india@demo.ccip",
+            password_hash=hash_password("recruiter123"),
+            role="recruiter",
+            first_name="HR",
+            last_name="Google",
+            phone="9876543213",
+            company_id=companies[0].id,
+            is_active=True,
+        )
+        db.add(recruiter_user)
         await db.flush()
 
         # ── 7. Jobs + Job Skills ──────────────────────────

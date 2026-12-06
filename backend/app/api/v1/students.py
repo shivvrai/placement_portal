@@ -182,8 +182,8 @@ async def get_my_dashboard(
     eligible_drives = 0
     for d in open_drives:
         cg_ok = (d.min_cgpa is None) or (student_cgpa >= float(d.min_cgpa))
-        depts = d.eligible_departments or []
-        dept_ok = (not depts) or (dept_code in depts) or (dept_code == "DEMO")
+        depts = {str(x).strip().upper() for x in (d.eligible_departments or []) if x}
+        dept_ok = (not depts) or (dept_code.upper() in depts)
         if cg_ok and dept_ok:
             eligible_drives += 1
 

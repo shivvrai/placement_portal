@@ -78,7 +78,7 @@ export default function StudentDashboard() {
           studentApi.getMyDashboard(),
           intelligenceApi.getMatches(user.id, { limit: 10 }),
           intelligenceApi.getSkillGap(user.id, 'Software Engineer'),
-          placementApi.getDrives({ status: 'open', per_page: 5 }),
+          placementApi.getDrives({ per_page: 50 }),
           studentApi.getMySkills(),
           placementApi.getMyApplications(),
         ]);
@@ -126,14 +126,17 @@ export default function StudentDashboard() {
       );
 
       setDrives(
-        drivesData.slice(0, 4).map((d) => ({
-          id: d.id,
-          company: d.company?.name || d.company || 'Recruiter',
-          role: d.title || (d.roles_offered?.[0]) || 'Campus Placement',
-          deadline: d.registration_deadline ? d.registration_deadline.split('T')[0] : 'Open',
-          min_cgpa: d.min_cgpa ? Number(d.min_cgpa).toFixed(1) : 'None',
-          ctc: d.salary_ctc ? `₹${d.salary_ctc}L` : null,
-        }))
+        drivesData
+          .filter((d) => ['open', 'upcoming', 'in_progress'].includes(d.status))
+          .slice(0, 4)
+          .map((d) => ({
+            id: d.id,
+            company: d.company?.name || d.company || 'Recruiter',
+            role: d.title || (d.roles_offered?.[0]) || 'Campus Placement',
+            deadline: d.registration_deadline ? d.registration_deadline.split('T')[0] : 'Open',
+            min_cgpa: d.min_cgpa ? Number(d.min_cgpa).toFixed(1) : 'None',
+            ctc: d.salary_ctc ? `₹${d.salary_ctc}L` : null,
+          }))
       );
 
       if (skillsData.length > 0) {

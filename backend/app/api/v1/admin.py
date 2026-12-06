@@ -252,40 +252,53 @@ async def get_metrics_summary(current_user: User = Depends(_admin_only), db: Asy
     role_rows = (await db.execute(select(User.role, func.count(User.id)).group_by(User.role))).all()
     role_breakdown = {str(r): int(c) for r, c in role_rows if r}
 
-    # Eligible students (respecting cgpa_floor)
+    # Eligible students (respecting cgpa_floor and configured academic_year)
     settings_row = await db.get(SystemSetting, 1)
     cgpa_floor = 6.0
-    if settings_row and isinstance(settings_row.config, dict) and settings_row.config.get("cgpa_floor") is not None:
-        try:
-            cgpa_floor = float(settings_row.config["cgpa_floor"])
-        except (TypeError, ValueError):
-            pass
+    target_ay = "2025-26"
+    if settings_row and isinstance(settings_row.config, dict):
+        if settings_row.config.get("cgpa_floor") is not None:
+            try:
+                cgpa_floor = float(settings_row.config["cgpa_floor"])
+            except (TypeError, ValueError):
+                pass
+        if settings_row.config.get("academic_year"):
+            target_ay = str(settings_row.config["academic_year"])
     eligible_students = (
         await db.execute(select(func.count(Student.id)).where(or_(Student.cgpa.is_(None), Student.cgpa >= cgpa_floor)))
     ).scalar_one() or 0
 
-    # Department breakdown (unique placed students per dept for current active season or overall outcomes)
+    # Department breakdown (union of placed student IDs from current academic year outcomes & selected apps)
     depts = (await db.execute(select(Department).order_by(Department.code))).scalars().all()
     department_stats = []
     for d in depts:
         d_students = (await db.execute(select(func.count(Student.id)).where(Student.department_id == d.id))).scalar_one() or 0
         if d_students == 0:
             continue
-        d_placed = (
-            await db.execute(
-                select(func.count(distinct(PlacementOutcome.student_id)))
-                .join(Student, PlacementOutcome.student_id == Student.id)
-                .where(Student.department_id == d.id, PlacementOutcome.academic_year == "2025-26")
-            )
-        ).scalar_one() or 0
-        if d_placed == 0:
-            d_placed = (
+        po_dept_ids = {
+            r[0] for r in (
                 await db.execute(
-                    select(func.count(distinct(Application.student_id)))
-                    .join(Student, Application.student_id == Student.id)
-                    .where(Student.department_id == d.id, Application.status == "selected")
+                    select(PlacementOutcome.student_id)
+                    .join(Student, PlacementOutcome.student_id == Student.id)
+                    .where(Student.department_id == d.id, PlacementOutcome.academic_year == target_ay)
                 )
-            ).scalar_one() or 0
+            ).all() if r[0]
+        }
+        app_dept_ids = {
+            r[0] for r in (
+                await db.execute(
+                    select(Application.student_id)
+                    .join(Student, Application.student_id == Student.id)
+                    .join(PlacementDrive, Application.drive_id == PlacementDrive.id)
+                    .where(
+                        Student.department_id == d.id,
+                        Application.status == "selected",
+                        or_(PlacementDrive.academic_year == target_ay, PlacementDrive.academic_year.is_(None)),
+                    )
+                )
+            ).all() if r[0]
+        }
+        d_placed = len(po_dept_ids | app_dept_ids)
         department_stats.append({
             "code": d.code,
             "name": d.name,
@@ -323,22 +336,31 @@ async def get_metrics_summary(current_user: User = Depends(_admin_only), db: Asy
     active_jobs = (await db.execute(select(func.count(Job.id)).where(Job.is_active == True))).scalar_one() or 0
     recruiter_users = role_breakdown.get("recruiter", 0)
 
-    # Placement performance (2025-26 or overall selected)
+    # Placement performance (union of active academic year outcomes and selected Applications)
     sel_rows = (
         await db.execute(
-            select(Application.student_id, Application.offer_ctc_lpa)
-            .where(Application.status == "selected")
+            select(Application.student_id, Application.offer_ctc_lpa, PlacementDrive.salary_ctc)
+            .join(PlacementDrive, Application.drive_id == PlacementDrive.id)
+            .where(
+                Application.status == "selected",
+                or_(PlacementDrive.academic_year == target_ay, PlacementDrive.academic_year.is_(None)),
+            )
         )
     ).all()
-    unique_placed = len({r[0] for r in sel_rows if r[0]})
-    total_offers = len(sel_rows)
-    if unique_placed == 0:
-        po_rows = (await db.execute(select(PlacementOutcome.student_id, PlacementOutcome.salary_ctc))).all()
-        unique_placed = len({r[0] for r in po_rows if r[0]})
-        total_offers = len(po_rows)
-        ctcs = [float(r[1]) for r in po_rows if r[1] is not None]
-    else:
-        ctcs = [float(r[1]) for r in sel_rows if r[1] is not None]
+    po_rows = (
+        await db.execute(
+            select(PlacementOutcome.student_id, PlacementOutcome.salary_ctc)
+            .where(PlacementOutcome.academic_year == target_ay)
+        )
+    ).all()
+    placed_ids = {r[0] for r in sel_rows if r[0]} | {r[0] for r in po_rows if r[0]}
+    unique_placed = len(placed_ids)
+    total_offers = len(sel_rows) if sel_rows else len(po_rows)
+    ctcs = [float(r[1]) for r in po_rows if r[1] is not None] or [
+        float(r[1] if r[1] is not None else r[2])
+        for r in sel_rows
+        if (r[1] is not None or r[2] is not None)
+    ]
     denom = eligible_students if eligible_students > 0 else total_students
 
     return {

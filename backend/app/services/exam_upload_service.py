@@ -398,17 +398,36 @@ async def get_upload_stats(db: AsyncSession, upload_id: uuid.UUID) -> dict:
     if not results:
         return {}
 
-    rank_col = upload.rank_column
-    scores = []
-    for r in results:
-        val = r.row_data.get(rank_col)
+    def _parse_num(raw):
+        if raw is None or isinstance(raw, bool):
+            return None
         try:
-            scores.append(float(val))
+            num = float(str(raw).strip())
+            return num if num == num else None  # exclude NaN
         except (ValueError, TypeError):
-            pass
+            return None
+
+    rank_col = upload.rank_column
+    scores = [
+        v for r in results
+        if (v := _parse_num((r.row_data or {}).get(rank_col))) is not None
+    ]
 
     if not scores:
         return {}
+
+    skip_cols = {
+        (upload.rank_column or "").lower().strip(),
+        "roll_number", "roll number", "roll no", "roll",
+        "student_name", "student name", "name", "section", "department", "dept", "id",
+    }
+    subject_averages = {}
+    for col in (upload.column_headers or []):
+        if col.lower().strip() in skip_cols:
+            continue
+        cs = [v for r in results if (v := _parse_num((r.row_data or {}).get(col))) is not None]
+        if cs:
+            subject_averages[col] = round(sum(cs) / len(cs), 2)
 
     return {
         "total_students": len(results),
@@ -420,12 +439,7 @@ async def get_upload_stats(db: AsyncSession, upload_id: uuid.UUID) -> dict:
         "above_average": sum(1 for s in scores if s >= sum(scores) / len(scores)),
         "pass_count": sum(1 for s in scores if s >= 0.4 * max(scores)),  # 40% passing
         "fail_count": sum(1 for s in scores if s < 0.4 * max(scores)),
-        "subject_averages": {
-            col: round(sum(cs) / len(cs), 2)
-            for col in (upload.column_headers or [])
-            if col.lower().strip() not in {(upload.rank_column or "").lower().strip(), "roll_number", "roll number", "roll no", "roll", "student_name", "student name", "name", "section", "department", "dept", "id"}
-            and (cs := [float(r.row_data.get(col)) for r in results if r.row_data.get(col) is not None and str(r.row_data.get(col)).replace(".", "", 1).isdigit()])
-        },
+        "subject_averages": subject_averages,
         "distribution": {
             ">=90%": sum(1 for s in scores if (s / (max(scores) or 1) * 100) >= 90),
             "75-89%": sum(1 for s in scores if 75 <= (s / (max(scores) or 1) * 100) < 90),

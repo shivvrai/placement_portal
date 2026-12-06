@@ -60,7 +60,7 @@ export default function TPODashboard() {
       const [statsRes, deptRes, drivesRes, trendsRes, recsRes, pkgRes] = await Promise.all([
         analyticsApi.getPlacementStats({ academic_year: yr }),
         analyticsApi.getDeptPlacement({ academic_year: yr }),
-        placementApi.getDrives({ per_page: 20 }),
+        placementApi.getDrives({ per_page: 100 }),
         analyticsApi.getPlacementTrends({ academic_year: yr }),
         analyticsApi.getTopRecruiters({ limit: 8 }),
         analyticsApi.getPackageDistribution(),
