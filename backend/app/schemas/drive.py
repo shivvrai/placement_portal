@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 from typing import Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ─── Drive ─────────────────────────────────────────────────────────────────────
@@ -58,16 +58,16 @@ class DriveCreateRequest(BaseModel):
 
 
 class DriveUpdateRequest(BaseModel):
-    title: Optional[str] = None
+    title: Optional[str] = Field(None, min_length=1)
     description: Optional[str] = None
     drive_date: Optional[date] = None
     registration_deadline: Optional[datetime] = None
-    min_cgpa: Optional[float] = None
+    min_cgpa: Optional[float] = Field(None, ge=0, le=10)
     eligible_departments: Optional[list[str]] = None
-    max_backlogs: Optional[int] = None
+    max_backlogs: Optional[int] = Field(None, ge=0)
     roles_offered: Optional[list[str]] = None
-    salary_ctc: Optional[float] = None
-    status: Optional[str] = None
+    salary_ctc: Optional[float] = Field(None, ge=0)
+    status: Optional[Literal["upcoming", "open", "in_progress", "closed", "completed", "cancelled"]] = None
 
 
 # ─── Application ───────────────────────────────────────────────────────────────
@@ -157,6 +157,13 @@ class OfferCreate(BaseModel):
     offer_designation: str = Field(..., min_length=3, max_length=200)
     offer_joining_date: Optional[date] = None
     offer_reference_number: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _check_ctc_breakdown(self):
+        # Fixed + variable components cannot exceed the total CTC
+        if self.offer_fixed_lpa + (self.offer_variable_lpa or 0) > self.offer_ctc_lpa + 0.01:
+            raise ValueError("offer_fixed_lpa + offer_variable_lpa cannot exceed offer_ctc_lpa")
+        return self
 
 
 # ─── Announcements ─────────────────────────────────────────────────────────────

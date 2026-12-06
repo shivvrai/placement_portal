@@ -196,7 +196,7 @@ async def update_drive(
 @router.post("/{drive_id}/apply", response_model=MessageResponse, status_code=status.HTTP_201_CREATED)
 async def apply_to_drive(
     drive_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(RoleChecker(["student"])),
     db: AsyncSession = Depends(get_db),
 ):
     await drive_service.apply_to_drive(db, student_id=current_user.id, drive_id=drive_id)
@@ -560,7 +560,7 @@ async def override_application(
     if new_status not in valid_statuses:
         raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}")
     try:
-        app = await shortlisting_service.manual_override(app_id, new_status, reason, current_user.id, db)
+        app = await shortlisting_service.manual_override(app_id, new_status, reason, current_user.id, db, drive_id=drive_id)
         return {"message": "Status updated", "application_id": str(app.id), "new_status": app.status}
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

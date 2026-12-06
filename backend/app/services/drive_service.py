@@ -46,6 +46,8 @@ async def list_drives(
 
     if status_filter:
         query = query.where(PlacementDrive.status == status_filter)
+    # NOTE: department_code is accepted for API compatibility; eligible_departments is an
+    # array/JSON column that cannot be filtered portably here, so filtering is done by callers.
 
     count_q = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_q)).scalar_one()
@@ -147,6 +149,58 @@ async def apply_to_drive(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Drive is not open for applications",
         )
+
+    # Registration deadline (stored as naive UTC)
+    if drive.registration_deadline is not None:
+        deadline = drive.registration_deadline
+        if deadline.tzinfo is not None:
+            deadline = deadline.astimezone(timezone.utc).replace(tzinfo=None)
+        if datetime.now(timezone.utc).replace(tzinfo=None) > deadline:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Registration deadline for this drive has passed",
+            )
+
+    # Eligibility: CGPA floor, department, backlogs
+    student_res = await db.execute(
+        select(Student).where(Student.id == student_id).options(selectinload(Student.department))
+    )
+    student = student_res.scalar_one_or_none()
+    if student is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only students with a student profile can apply to drives",
+        )
+
+    if drive.min_cgpa is not None:
+        if student.cgpa is None or float(student.cgpa) < float(drive.min_cgpa):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Not eligible: minimum CGPA for this drive is {float(drive.min_cgpa):.2f}",
+            )
+
+    eligible_depts = {str(d).strip().upper() for d in (drive.eligible_departments or []) if d}
+    if eligible_depts:
+        dept_code = (student.department.code if student.department else "").strip().upper()
+        if dept_code not in eligible_depts:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not eligible: your department is not eligible for this drive",
+            )
+
+    if drive.max_backlogs is not None:
+        from app.models.academic import AcademicRecord
+        backlogs = (await db.execute(
+            select(func.count(AcademicRecord.id)).where(
+                AcademicRecord.student_id == student_id,
+                AcademicRecord.status == "failed",
+            )
+        )).scalar_one() or 0
+        if backlogs > drive.max_backlogs:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Not eligible: maximum {drive.max_backlogs} active backlog(s) allowed",
+            )
 
     app = Application(student_id=student_id, drive_id=drive_id)
     db.add(app)

@@ -190,8 +190,12 @@ class ShortlistingService:
         return {'total_evaluated': len(applications), 'would_shortlist': len(would_shortlist), 'would_skip': len(would_skip),
                 'criteria_used': criteria.model_dump(), 'preview_pass': would_shortlist[:20], 'preview_fail': would_skip[:20]}
 
-    async def manual_override(self, application_id, new_status, reason, tpo_user_id, db):
-        result = await db.execute(select(Application).where(Application.id == application_id))
+    async def manual_override(self, application_id, new_status, reason, tpo_user_id, db, drive_id=None):
+        stmt = select(Application).where(Application.id == application_id)
+        if drive_id is not None:
+            # Prevent overriding an application that belongs to a different drive
+            stmt = stmt.where(Application.drive_id == drive_id)
+        result = await db.execute(stmt)
         app = result.scalar_one_or_none()
         if not app:
             raise ValueError(f'Application {application_id} not found')
