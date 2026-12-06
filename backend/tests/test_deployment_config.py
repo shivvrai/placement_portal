@@ -51,16 +51,17 @@ async def test_root_and_health_endpoints_and_vercel_cors():
         assert resp_ready.status_code == 200
         assert resp_ready.json()["status"] == "ready"
 
-        # Allowed origin (localhost dev) gets CORS headers...
-        preflight = await client.options(
-            "/api/v1/health",
-            headers={
-                "Origin": "http://localhost:5173",
-                "Access-Control-Request-Method": "GET",
-            },
-        )
-        assert preflight.status_code == 200
-        assert preflight.headers.get("access-control-allow-origin") == "http://localhost:5173"
+        # Allowed origins (localhost dev and the deployed Vercel app) get CORS headers...
+        for allowed_origin in ("http://localhost:5173", "https://placement-portal-chi-six.vercel.app"):
+            preflight = await client.options(
+                "/api/v1/health",
+                headers={
+                    "Origin": allowed_origin,
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers.get("access-control-allow-origin") == allowed_origin
 
         # ...an arbitrary Vercel app does not
         foreign = await client.options(
@@ -82,3 +83,58 @@ def test_render_env_skips_heavy_transformer_download(monkeypatch):
     embedder._load_model()
     assert embedder._model is None
     assert embedder.cosine_similarity("fastapi", "flask") == 0.84
+
+
+@pytest.mark.asyncio
+async def test_restore_demo_accounts_fallback_without_locked_ids(monkeypatch):
+    import uuid
+    from sqlalchemy import select
+    from app import main as app_main
+    from app.core.security import hash_password, verify_password
+    from app.models.system import SystemSetting
+    from app.models.user import User
+    from tests.conftest import _TestSession
+
+    monkeypatch.setattr(app_main, "AsyncSessionLocal", _TestSession)
+    monkeypatch.setattr(app_main.settings, "ALLOW_DEMO_SEED", True)
+
+    demo_email = f"legacy.lock.{uuid.uuid4().hex[:8]}@ccip.edu"
+    prev_config = None
+    async with _TestSession() as db:
+        db.add(User(
+            email=demo_email,
+            password_hash=hash_password("locked-random-password"),
+            role="tpo",
+            first_name="Legacy",
+            last_name="Demo",
+        ))
+        row = await db.get(SystemSetting, 1)
+        if row is None:
+            db.add(SystemSetting(id=1, config={"demo_accounts_locked": True}))
+        else:
+            prev_config = dict(row.config) if isinstance(row.config, dict) else {}
+            cfg = dict(prev_config)
+            cfg["demo_accounts_locked"] = True
+            cfg.pop("demo_locked_user_ids", None)
+            row.config = cfg
+        await db.commit()
+
+    try:
+        await app_main._restore_demo_accounts()
+        async with _TestSession() as db:
+            refreshed = (await db.execute(select(User).where(User.email == demo_email))).scalar_one()
+            assert verify_password("tpo123", refreshed.password_hash)
+            row = await db.get(SystemSetting, 1)
+            assert not (row.config or {}).get("demo_accounts_locked")
+    finally:
+        async with _TestSession() as db:
+            refreshed = (await db.execute(select(User).where(User.email == demo_email))).scalar_one_or_none()
+            if refreshed:
+                await db.delete(refreshed)
+            row = await db.get(SystemSetting, 1)
+            if prev_config is None:
+                if row:
+                    await db.delete(row)
+            elif row:
+                row.config = prev_config
+            await db.commit()

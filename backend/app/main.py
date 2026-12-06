@@ -369,13 +369,26 @@ async def _restore_demo_accounts() -> None:
             row = await db.get(SystemSetting, 1)
             if row is None or not isinstance(row.config, dict) or not row.config.get("demo_accounts_locked"):
                 return
+            raw_ids = row.config.get("demo_locked_user_ids")
             ids = []
-            for raw in row.config.get("demo_locked_user_ids") or []:
-                try:
-                    ids.append(uuid.UUID(str(raw)))
-                except ValueError:
-                    pass
-            users = (await db.execute(select(UserModel).where(UserModel.id.in_(ids)))).scalars().all() if ids else []
+            if raw_ids:
+                for raw in raw_ids:
+                    try:
+                        ids.append(uuid.UUID(str(raw)))
+                    except ValueError:
+                        pass
+                users = (await db.execute(select(UserModel).where(UserModel.id.in_(ids)))).scalars().all() if ids else []
+            elif "demo_locked_user_ids" not in row.config:
+                # Locked before demo_locked_user_ids was recorded: restore seeded demo domains
+                from sqlalchemy import or_
+                users = (await db.execute(
+                    select(UserModel).where(or_(
+                        UserModel.email.ilike("%@ccip.edu"),
+                        UserModel.email.ilike("%@demo.ccip"),
+                    ))
+                )).scalars().all()
+            else:
+                users = []
             hashes: dict[str, str] = {}
             for u in users:
                 pw = DEMO_PASSWORD_BY_ROLE.get(u.role)

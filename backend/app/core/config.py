@@ -107,14 +107,18 @@ class Settings(BaseSettings):
     # CORS / Frontend deployment
     FRONTEND_URL: str = ""
     CORS_ORIGINS: Union[List[str], str] = [
+        "https://placement-portal-chi-six.vercel.app",
         "http://localhost:3000",
         "http://localhost:5173",
         "http://127.0.0.1:3000",
         "http://127.0.0.1:5173",
     ]
-    # Local development only. Production frontends go in FRONTEND_URL / CORS_ORIGINS.
-    # (The old default also allowed ANY *.vercel.app site, i.e. anyone's Vercel project.)
-    CORS_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    # Local development + this project's Vercel frontend. Custom frontends go in FRONTEND_URL / CORS_ORIGINS.
+    # Wildcard *.vercel.app is intentionally NOT allowed so third-party Vercel sites cannot call the API.
+    CORS_ORIGIN_REGEX: str = (
+        r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+        r"|^https://placement-portal-chi-six\.vercel\.app$"
+    )
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
