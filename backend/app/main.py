@@ -5,6 +5,7 @@ Main FastAPI application entry point.
 """
 
 import asyncio
+import uuid
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
@@ -306,6 +307,7 @@ async def _lock_published_demo_accounts() -> None:
             )).scalars().all()
 
             locked = 0
+            locked_ids: list[str] = []
             for pw_hash in set(shared) | set(seeded):
                 if not pw_hash:
                     continue
@@ -321,13 +323,19 @@ async def _lock_published_demo_accounts() -> None:
                     continue
                 import secrets
                 new_hash = await asyncio.to_thread(hash_password, secrets.token_urlsafe(24))
-                res = await db.execute(
+                ids = (await db.execute(
+                    select(UserModel.id).where(UserModel.password_hash == pw_hash)
+                )).scalars().all()
+                locked_ids.extend(str(i) for i in ids)
+                await db.execute(
                     update(UserModel).where(UserModel.password_hash == pw_hash).values(password_hash=new_hash)
                 )
-                locked += res.rowcount or 0
+                locked += len(ids)
 
             config = dict(row.config) if row is not None and isinstance(row.config, dict) else {}
             config["demo_accounts_locked"] = True
+            # Remembered so turning demo mode back on can restore exactly these accounts
+            config["demo_locked_user_ids"] = locked_ids
             if row is None:
                 db.add(SystemSetting(id=1, config=config))
             else:
@@ -341,6 +349,49 @@ async def _lock_published_demo_accounts() -> None:
                 )
     except Exception as exc:
         logger.warning("Demo account lockdown failed", error=str(exc))
+
+
+# Role -> password used by scripts/seed.py (as published in the README)
+DEMO_PASSWORD_BY_ROLE = {
+    "admin": "admin123", "tpo": "tpo123", "faculty": "faculty123", "hod": "faculty123",
+    "student": "student123", "recruiter": "recruiter123",
+}
+
+
+async def _restore_demo_accounts() -> None:
+    """In demo mode, undo an earlier lockdown so the README demo logins work again."""
+    if not settings.demo_mode:
+        return
+    from app.core.security import hash_password
+    from app.models.system import SystemSetting
+    try:
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SystemSetting, 1)
+            if row is None or not isinstance(row.config, dict) or not row.config.get("demo_accounts_locked"):
+                return
+            ids = []
+            for raw in row.config.get("demo_locked_user_ids") or []:
+                try:
+                    ids.append(uuid.UUID(str(raw)))
+                except ValueError:
+                    pass
+            users = (await db.execute(select(UserModel).where(UserModel.id.in_(ids)))).scalars().all() if ids else []
+            hashes: dict[str, str] = {}
+            for u in users:
+                pw = DEMO_PASSWORD_BY_ROLE.get(u.role)
+                if not pw:
+                    continue
+                if pw not in hashes:
+                    hashes[pw] = await asyncio.to_thread(hash_password, pw)
+                u.password_hash = hashes[pw]
+            config = dict(row.config)
+            config.pop("demo_accounts_locked", None)
+            config.pop("demo_locked_user_ids", None)
+            row.config = config
+            await db.commit()
+            logger.info("Demo mode: restored demo account passwords", restored=len(users))
+    except Exception as exc:
+        logger.warning("Demo account restore failed", error=str(exc))
 
 
 async def _seed_if_empty():
@@ -378,6 +429,7 @@ async def _initialize_database(ready_event: asyncio.Event) -> None:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
         await _seed_if_empty()
+        await _restore_demo_accounts()
         await _bootstrap_admin()
     except Exception as exc:
         logger.error("Database startup initialization failed", error=str(exc))

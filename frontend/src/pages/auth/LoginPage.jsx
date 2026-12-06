@@ -72,9 +72,9 @@ const DEMO_ROLES = [
   },
 ];
 
-// Demo accounts (with their published passwords) are only offered in development or when
-// VITE_SHOW_DEMO_ACCOUNTS=true; production backends lock these passwords unless ALLOW_DEMO_SEED=true.
-const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true';
+// 1-click demo accounts are shown by default (demo deployment). Set VITE_SHOW_DEMO_ACCOUNTS=false
+// for a real deployment where the backend runs without ALLOW_DEMO_SEED.
+const SHOW_DEMO_ACCOUNTS = import.meta.env.VITE_SHOW_DEMO_ACCOUNTS !== 'false';
 
 export default function LoginPage() {
   const { login } = useAuth();

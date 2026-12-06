@@ -45,6 +45,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ENVIRONMENT: production
       DEBUG: "false"
+      ALLOW_DEMO_SEED: "true"  # demo dataset + README logins; set "false" for a real deployment
     ports:
       - "8000:8000"
     volumes:
@@ -76,6 +77,7 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ENVIRONMENT: production
       DEBUG: "false"
+      ALLOW_DEMO_SEED: "true"  # demo dataset + README logins; set "false" for a real deployment
     volumes:
       - uploads:/app/uploads
     depends_on:

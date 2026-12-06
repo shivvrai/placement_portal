@@ -12,10 +12,12 @@ services:
         value: 3.12.10
       - key: DEBUG
         value: "false"
-      # Demo data (published passwords) is not seeded when DEBUG=false. Set ALLOW_DEMO_SEED=true
-      # only for a throwaway demo deployment; existing demo passwords are locked otherwise.
+      # Demo deployment: seed the same demo dataset and demo logins as before (README credentials).
+      # For a real institution, set AUTO_SEED and ALLOW_DEMO_SEED to "false" and use BOOTSTRAP_ADMIN_*.
       - key: AUTO_SEED
-        value: "false"
+        value: "true"
+      - key: ALLOW_DEMO_SEED
+        value: "true"
       # First administrator account (password: 12+ characters). Set these in the Render dashboard.
       - key: BOOTSTRAP_ADMIN_EMAIL
         sync: false
